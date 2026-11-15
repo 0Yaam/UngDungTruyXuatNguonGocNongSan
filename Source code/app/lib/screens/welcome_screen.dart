@@ -105,8 +105,9 @@ class WelcomeScreen extends StatelessWidget {
                   height: panelHeight,
                   decoration: const BoxDecoration(
                     color: Color(0xFFFFFCF7),
-                    borderRadius:
-                        BorderRadius.vertical(top: Radius.circular(34)),
+                    borderRadius: BorderRadius.vertical(
+                      top: Radius.circular(34),
+                    ),
                     boxShadow: [
                       BoxShadow(
                         color: Color(0x1F143F1E),
@@ -127,52 +128,54 @@ class WelcomeScreen extends StatelessWidget {
                             28,
                             compact ? 6 : 8,
                           ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _WelcomeActionButton(
-                                label: 'Đăng nhập',
-                                icon: Icons.person_outline_rounded,
-                                trailingIcon: Icons.chevron_right_rounded,
-                                filled: true,
-                                onTap: () => Navigator.pushNamed(
-                                  context,
-                                  AppRouter.login,
+                          child: SingleChildScrollView(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                _WelcomeActionButton(
+                                  label: 'Đăng nhập',
+                                  icon: Icons.person_outline_rounded,
+                                  trailingIcon: Icons.chevron_right_rounded,
+                                  filled: true,
+                                  onTap: () => Navigator.pushNamed(
+                                    context,
+                                    AppRouter.login,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 7),
-                              _WelcomeActionButton(
-                                label: 'Đăng ký',
-                                icon: Icons.person_add_alt_1_outlined,
-                                trailingIcon: Icons.chevron_right_rounded,
-                                onTap: () => Navigator.pushNamed(
-                                  context,
-                                  AppRouter.register,
+                                const SizedBox(height: 7),
+                                _WelcomeActionButton(
+                                  label: 'Đăng ký',
+                                  icon: Icons.person_add_alt_1_outlined,
+                                  trailingIcon: Icons.chevron_right_rounded,
+                                  onTap: () => Navigator.pushNamed(
+                                    context,
+                                    AppRouter.register,
+                                  ),
                                 ),
-                              ),
-                              SizedBox(height: compact ? 6 : 8),
-                              const _DividerLabel(),
-                              SizedBox(height: compact ? 6 : 8),
-                              _WelcomeActionButton(
-                                label: 'Quét QR không cần tài khoản',
-                                icon: Icons.qr_code_scanner_rounded,
-                                soft: true,
-                                onTap: () => Navigator.pushNamed(
-                                  context,
-                                  AppRouter.scanner,
+                                SizedBox(height: compact ? 6 : 8),
+                                const _DividerLabel(),
+                                SizedBox(height: compact ? 6 : 8),
+                                _WelcomeActionButton(
+                                  label: 'Quét QR không cần tài khoản',
+                                  icon: Icons.qr_code_scanner_rounded,
+                                  soft: true,
+                                  onTap: () => Navigator.pushNamed(
+                                    context,
+                                    AppRouter.scanner,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(height: 7),
-                              _WelcomeActionButton(
-                                label: 'Điện thoại làm camera',
-                                icon: Icons.videocam_outlined,
-                                soft: true,
-                                onTap: () => Navigator.pushNamed(
-                                  context,
-                                  AppRouter.phoneCamera,
+                                const SizedBox(height: 7),
+                                _WelcomeActionButton(
+                                  label: 'Điện thoại làm camera',
+                                  icon: Icons.videocam_outlined,
+                                  soft: true,
+                                  onTap: () => Navigator.pushNamed(
+                                    context,
+                                    AppRouter.phoneCamera,
+                                  ),
                                 ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -322,8 +325,8 @@ class _WelcomeActionButton extends StatelessWidget {
             color: filled
                 ? const Color(0xFF1F7A2E)
                 : soft
-                    ? const Color(0xFFF6F3EC)
-                    : Colors.white,
+                ? const Color(0xFFF6F3EC)
+                : Colors.white,
             borderRadius: BorderRadius.circular(14),
             border: filled || soft
                 ? null

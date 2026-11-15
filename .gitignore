@@ -1,0 +1,7 @@
+.claude/
+.env
+.env.*
+!.env.example
+Source code/api/uploads/*
+!Source code/api/uploads/.gitkeep
+!Source code/api/uploads/sample-media/

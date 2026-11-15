@@ -4,7 +4,8 @@ title AgriTrace - Docker
 
 set "ROOT=%~dp0"
 set "COMPOSE_FILE=%ROOT%docker-compose.yml"
-set "DOCKER_DESKTOP=C:\Program Files\Docker\Docker\Docker Desktop.exe"
+set "DOCKER_DESKTOP=%LOCALAPPDATA%\Programs\DockerDesktop\Docker Desktop.exe"
+if not exist "%DOCKER_DESKTOP%" set "DOCKER_DESKTOP=%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
 
 if /i "%~1"=="stop" goto :stop
 if /i "%~1"=="logs" goto :logs
@@ -18,9 +19,6 @@ echo.
 echo [1/3] Kiem tra cau hinh Docker Compose...
 docker compose -f "%COMPOSE_FILE%" config --quiet
 if errorlevel 1 goto :fail
-
-rem Remove containers created by the older fixed-name Compose setup.
-for %%C in (agri-trace-web agri-trace-api agri-trace-mediamtx agri-trace-blockchain agri-trace-mongo) do docker rm -f "%%C" >nul 2>nul
 
 echo [2/3] Build va khoi dong AgriTrace...
 docker compose -f "%COMPOSE_FILE%" up --detach --build --wait --wait-timeout 240
