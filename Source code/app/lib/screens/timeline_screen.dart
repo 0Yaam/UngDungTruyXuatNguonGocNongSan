@@ -3,13 +3,11 @@ import 'dart:math' as math;
 import 'package:app/core/router.dart';
 import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
-import 'package:app/providers/providers.dart';
 import 'package:app/services/batch_service.dart';
 import 'package:app/widgets/blockchain_badge.dart';
 import 'package:app/widgets/live_camera_section.dart';
 import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:video_player/video_player.dart';
 
@@ -1480,65 +1478,6 @@ class _DataLine extends StatelessWidget {
               height: 1.45,
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _EmptyTimelineState extends StatelessWidget {
-  const _EmptyTimelineState();
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassPanel(
-      child: Column(
-        children: [
-          const GlassIconCapsule(
-            icon: Icons.qr_code_2_rounded,
-            size: 66,
-            color: AppColors.pine,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            'Chưa có lô nào được chọn.',
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Hãy quét QR hoặc nhập mã lô để xem toàn bộ thông tin truy xuất của lô nông sản.',
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _TimelineErrorState extends StatelessWidget {
-  const _TimelineErrorState({required this.message, required this.onRetry});
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) {
-    return GlassPanel(
-      child: Column(
-        children: [
-          const GlassIconCapsule(
-            icon: Icons.error_outline_rounded,
-            size: 66,
-            color: AppColors.danger,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(height: 1.5),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: onRetry, child: const Text('Thử lại')),
         ],
       ),
     );

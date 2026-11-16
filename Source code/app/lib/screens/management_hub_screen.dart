@@ -1,5 +1,4 @@
 import 'package:app/core/theme.dart';
-import 'package:app/models/batch.dart';
 import 'package:app/providers/providers.dart';
 import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/material.dart';
@@ -159,7 +158,7 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
           title: 'Phiếu kiểm nghiệm mới',
           children: [
             DropdownButtonFormField<String>(
-              value: productId,
+              initialValue: productId,
               decoration: const InputDecoration(labelText: 'Lô nông sản'),
               items: batches
                   .map(
@@ -182,7 +181,7 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
               ),
             ),
             DropdownButtonFormField<String>(
-              value: type,
+              initialValue: type,
               decoration: const InputDecoration(labelText: 'Loại kiểm nghiệm'),
               items: const [
                 DropdownMenuItem(value: 'GENERAL', child: Text('Tổng hợp')),
@@ -203,7 +202,7 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
               onChanged: (value) => setModalState(() => type = value!),
             ),
             DropdownButtonFormField<String>(
-              value: result,
+              initialValue: result,
               decoration: const InputDecoration(labelText: 'Kết luận'),
               items: const [
                 DropdownMenuItem(value: 'pending', child: Text('Chờ kết quả')),
@@ -226,8 +225,9 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
                   lastDate: DateTime(2100),
                   initialDate: DateTime.now(),
                 );
-                if (date != null)
+                if (date != null) {
                   sampleDate.text = date.toIso8601String().split('T').first;
+                }
               },
             ),
             TextField(
@@ -332,7 +332,7 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
               decoration: const InputDecoration(labelText: 'Tên chứng nhận *'),
             ),
             DropdownButtonFormField<String>(
-              value: type,
+              initialValue: type,
               decoration: const InputDecoration(labelText: 'Loại'),
               items:
                   [
@@ -374,8 +374,9 @@ class _ManagementHubScreenState extends ConsumerState<ManagementHubScreen>
           onSave: () async {
             if (name.text.trim().isEmpty ||
                 authority.text.trim().isEmpty ||
-                number.text.trim().isEmpty)
+                number.text.trim().isEmpty) {
               return;
+            }
             await ref.read(managementServiceProvider).createCertification({
               'name': name.text.trim(),
               'type': type,
@@ -528,7 +529,7 @@ class _RecordCard extends StatelessWidget {
           ),
         ),
         if (status != null) Chip(label: Text(_statusLabel(status!))),
-        if (trailing != null) trailing!,
+        ?trailing,
       ],
     ),
   );
