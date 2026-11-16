@@ -14,6 +14,11 @@ import SupplyChainOrganization from '../models/SupplyChainOrganization';
 import SupplyChainRecord from '../models/SupplyChainRecord';
 import InventoryTransaction from '../models/InventoryTransaction';
 import Camera from '../models/Camera';
+import {
+  batchExistsOnChain,
+  createBatchOnChain,
+  recordActionOnChain,
+} from '../services/blockchain';
 
 const oid = (value: string) => new Types.ObjectId(value);
 const DEFAULT_USER_AVATAR = '/uploads/sample-media/default-avatar.svg';
@@ -545,10 +550,12 @@ async function ensureHarvestEvents(createdBy: Types.ObjectId) {
           images: [sampleImage(resolveProductImage(product.name, ''))],
           videos: [],
           recorded_by: createdBy,
-          onChainStatus: 'skipped',
-          dataHashVersion: 'v2',
           createdAt: harvestAt,
           updatedAt: harvestAt,
+        },
+        $setOnInsert: {
+          onChainStatus: 'skipped',
+          dataHashVersion: 'v2',
         },
       },
       { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true, timestamps: false }
@@ -739,6 +746,14 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
 
   const traceEvents = [
     {
+      key: 'area-demo-mango-seeding',
+      product: oid('6b2000000000000000000001'),
+      eventType: 'SEEDING' as ActionType,
+      description: 'Chọn giống xoài Cát Chu đạt chuẩn và xuống giống theo mật độ 8 x 8 m.',
+      details: { stage: 'Khởi tạo mùa vụ', weather: 'Nắng nhẹ 28°C', operator: 'Tổ canh tác Khu A' },
+      images: [sampleImage('mango-harvest.png')],
+    },
+    {
       key: 'area-demo-mango-fertilizing',
       product: oid('6b2000000000000000000001'),
       eventType: 'FERTILIZING' as ActionType,
@@ -747,12 +762,38 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
       images: [sampleImage('mango-harvest.png')],
     },
     {
+      key: 'area-demo-mango-pest-control',
+      product: oid('6b2000000000000000000001'),
+      eventType: 'PEST_CONTROL' as ActionType,
+      description: 'Bao trái bằng túi chuyên dụng và kiểm tra sâu bệnh định kỳ trước thu hoạch.',
+      details: { method: 'Biện pháp sinh học', result: 'Không phát hiện dư lượng bất thường' },
+      images: [sampleImage('fresh-herbs-amaranth.png')],
+    },
+    {
       key: 'area-demo-mango-harvest',
       product: oid('6b2000000000000000000001'),
       eventType: 'HARVESTING' as ActionType,
       description: 'Thu hoạch xoài đạt độ chín thương phẩm, loại bỏ trái dập và trái sâu.',
       details: { harvestTeam: 'Tổ thu hoạch Cái Bè 02', gradeA: 82, unit: '%' },
       images: [sampleImage('mango-harvest.png')],
+    },
+    {
+      key: 'area-demo-mango-packaging',
+      product: oid('6b2000000000000000000001'),
+      eventType: 'PACKAGING' as ActionType,
+      description: 'Phân loại theo kích thước, làm sạch và đóng thùng có tem QR truy xuất.',
+      details: { grade: 'Loại 1', package: 'Thùng carton 10 kg', temperature: '18°C' },
+      images: [sampleImage('fruit-packaging.png')],
+      videos: [sampleVideo('packing-line-video.mp4')],
+    },
+    {
+      key: 'area-demo-mango-shipping',
+      product: oid('6b2000000000000000000001'),
+      eventType: 'SHIPPING' as ActionType,
+      description: 'Bàn giao lô xoài cho xe lạnh và vận chuyển đến trung tâm phân phối TP. Hồ Chí Minh.',
+      details: { vehicle: '51D-123.45', driver: 'Nguyễn Văn Bình', temperature: '9°C', destination: 'Quận 7, TP. Hồ Chí Minh' },
+      images: [sampleImage('mango-harvest.png')],
+      videos: [sampleVideo('harvest-field-video.mp4')],
     },
     {
       key: 'area-demo-lettuce-water',
@@ -795,8 +836,10 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
             source: 'area-demo-data',
           },
           images: event.images,
-          videos: [],
+          videos: 'videos' in event ? event.videos : [],
           recorded_by: createdBy,
+        },
+        $setOnInsert: {
           onChainStatus: 'skipped',
           dataHashVersion: 'v2',
         },
@@ -871,6 +914,8 @@ async function seedTraceEventMedia(createdBy: Types.ObjectId) {
           images: event.images || [],
           videos: event.videos || [],
           recorded_by: createdBy,
+        },
+        $setOnInsert: {
           onChainStatus: 'skipped',
           dataHashVersion: 'v2',
         },
@@ -1196,7 +1241,7 @@ async function seedDemoCameras(owners: Record<string, Types.ObjectId>, fallbackO
     {
       _id: oid('6b4000000000000000000001'), name: 'Nhà màng cà chua - Luống 01', code: 'CAM-DEMO-TOMATO-01',
       description: 'Camera demo giám sát lá cà chua và chạy MobileNetV2 khi chọn tác vụ AI.',
-      source_type: 'hls', purpose: 'greenhouse', playback_url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      source_type: 'mjpeg', purpose: 'greenhouse', playback_url: 'http://localhost:3000/uploads/sample-media/disease-tests/tomato/tomato-early-blight.png',
       snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/disease-tests/tomato/tomato-early-blight.png',
       farming_area: oid('6b1000000000000000000002'), product: null,
       owner: owners.farmer || fallbackOwner, location: 'Nhà màng A · Luống cà chua 01', is_enabled: true,
@@ -1205,7 +1250,7 @@ async function seedDemoCameras(owners: Record<string, Types.ObjectId>, fallbackO
     {
       _id: oid('6b4000000000000000000002'), name: 'Vườn ớt chuông - Khu ươm', code: 'CAM-DEMO-PEPPER-02',
       description: 'Camera demo có snapshot lá ớt chuông để thử chẩn đoán bệnh bằng ONNX.',
-      source_type: 'hls', purpose: 'nursery', playback_url: 'https://test-streams.mux.dev/test_001/stream.m3u8',
+      source_type: 'mjpeg', purpose: 'nursery', playback_url: 'http://localhost:3000/uploads/sample-media/disease-tests/bell-pepper/bell-pepper-bacterial-spot.png',
       snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/disease-tests/bell-pepper/bell-pepper-bacterial-spot.png',
       farming_area: oid('6b1000000000000000000001'), product: null,
       owner: owners.farmer || fallbackOwner, location: 'Khu ươm giống · Dãy B', is_enabled: true,
@@ -1213,8 +1258,8 @@ async function seedDemoCameras(owners: Record<string, Types.ObjectId>, fallbackO
     },
     {
       _id: oid('6b4000000000000000000003'), name: 'Khu đóng gói nông sản', code: 'CAM-DEMO-PACKING-03',
-      description: 'Camera demo theo dõi khâu phân loại và đóng gói.', source_type: 'hls', purpose: 'storage',
-      playback_url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      description: 'Camera demo theo dõi khâu phân loại và đóng gói.', source_type: 'mjpeg', purpose: 'storage',
+      playback_url: 'http://localhost:3000/uploads/sample-media/fruit-packaging.png',
       snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/fruit-packaging.png',
       farming_area: oid('6b1000000000000000000004'), product: oid('6b2000000000000000000004'),
       owner: owners.manager || fallbackOwner, location: 'Nhà sơ chế · Băng chuyền 01', is_enabled: true,
@@ -1241,6 +1286,63 @@ async function seedDemoCameras(owners: Record<string, Types.ObjectId>, fallbackO
   return { camerasUpserted: cameras.length };
 }
 
+async function syncDemoBlockchain() {
+  if (!env.CONTRACT_ADDRESS || !env.BLOCKCHAIN_PRIVATE_KEY) {
+    return { skipped: true, batchesSynced: 0, eventsSynced: 0 };
+  }
+
+  let batchesSynced = 0;
+  let eventsSynced = 0;
+  const products = await Product.find({ isDeleted: { $ne: true } });
+
+  for (const product of products) {
+    const batchId = product._id.toString();
+    let batchTxHash = product.batchTxHash;
+    const batchExists = await batchExistsOnChain(batchId);
+
+    if (!batchExists) {
+      const batch = await createBatchOnChain(batchId);
+      batchTxHash = batch.txHash;
+      batchesSynced += 1;
+    }
+
+    product.onChainBatchId = batchId;
+    if (batchTxHash) product.batchTxHash = batchTxHash;
+    await product.save();
+
+    const events = await TraceEvent.find({
+      product: product._id,
+      eventType: { $ne: 'STATUS_UPDATE' },
+      ...(batchExists ? { onChainStatus: { $ne: 'confirmed' } } : {}),
+    }).sort({ createdAt: 1 });
+
+    for (const event of events) {
+      const result = await recordActionOnChain(
+        batchId,
+        {
+          batchId,
+          eventType: event.eventType,
+          description: event.description,
+          details: event.details || {},
+          recordedBy: event.recorded_by.toString(),
+        },
+        event.eventType
+      );
+
+      event.dataHash = result.dataHash;
+      event.dataHashVersion = 'v2';
+      event.txHash = result.txHash;
+      event.blockNumber = result.blockNumber;
+      event.actionIndex = result.actionIndex;
+      event.onChainStatus = 'confirmed';
+      await event.save();
+      eventsSynced += 1;
+    }
+  }
+
+  return { skipped: false, batchesSynced, eventsSynced };
+}
+
 async function main() {
   await connectDB(env.DB_URI);
   const demoUsers = await ensureDemoUsers();
@@ -1260,6 +1362,7 @@ async function main() {
   const disease = await seedDiseaseDetections(fallbackUser._id);
   const inventory = await normalizeInventory(fallbackUser._id);
   const productImages = await ensureProductImages();
+  const blockchainSync = await syncDemoBlockchain();
 
   const counts = {
     users: await User.countDocuments(),
@@ -1275,7 +1378,7 @@ async function main() {
     inventoryTransactions: await InventoryTransaction.countDocuments(),
   };
 
-  console.log(JSON.stringify({ success: true, repairedReferences, harvestEvents, farmingAreaDemo, certifications, cameras, productAreaLinks, traceEventMedia, disease, inventory, productImages, counts }, null, 2));
+  console.log(JSON.stringify({ success: true, repairedReferences, harvestEvents, farmingAreaDemo, certifications, cameras, productAreaLinks, traceEventMedia, disease, inventory, productImages, blockchainSync, counts }, null, 2));
 }
 
 main()

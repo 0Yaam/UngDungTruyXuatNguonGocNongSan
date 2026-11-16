@@ -88,6 +88,10 @@ export type EventType =
   | 'PACKAGING'
   | 'SHIPPING';
 
+export type TraceMedia =
+  | string
+  | { path: string; filename?: string; mimeType?: string };
+
 export interface TraceEvent {
   _id: string;
   product: string | Product;
@@ -95,7 +99,8 @@ export interface TraceEvent {
   eventType: EventType;
   description: string;
   details?: Record<string, unknown>;
-  images: string[];
+  images: TraceMedia[];
+  videos?: TraceMedia[];
   recorded_by: string | User;
   dataHash?: string;
   dataHashVersion?: 'v1' | 'v2';

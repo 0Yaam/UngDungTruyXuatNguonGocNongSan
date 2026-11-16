@@ -46,6 +46,16 @@ curl -X POST http://localhost:5000/api/v1/auth/register \
 
 Đăng nhập trên web bằng `giaovien@example.com` / `123456`. Tài khoản đầu tiên trong cơ sở dữ liệu được cấp quyền quản trị; các tài khoản tạo sau có quyền người dùng. Đây là thông tin dùng cho bản chạy thử cục bộ.
 
+## Tạo dữ liệu demo
+
+Sau khi tạo tài khoản quản trị đầu tiên, chạy lệnh sau để thêm vùng trồng, lô nông sản, ảnh, nhật ký blockchain, kiểm nghiệm, chứng nhận, chuỗi cung ứng và camera mẫu:
+
+```bash
+docker compose exec api sh -c 'set -a; . /shared/contract.env; set +a; node dist/scripts/normalize-mongo-data.js'
+```
+
+Lệnh có thể chạy lại an toàn để bổ sung hoặc sửa dữ liệu mẫu còn thiếu. Các camera demo dùng ảnh cục bộ nên vẫn hiển thị ổn định khi không có camera thật.
+
 ## Ứng dụng di động Flutter
 
 Cài [Flutter](https://docs.flutter.dev/get-started/install), Android Studio/Android SDK và thiết lập thiết bị hoặc trình giả lập. Chạy `flutter doctor -v` để kiểm tra môi trường, sau đó:

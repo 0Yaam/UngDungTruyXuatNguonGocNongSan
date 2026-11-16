@@ -4,6 +4,7 @@ import BlockchainBadge from '../../components/BlockchainBadge/BlockchainBadge';
 import FarmingAreaMap from '../../components/Map/FarmingAreaMap';
 import QRCodeGenerator from '../../components/QRCode/QRCodeGenerator';
 import LiveStreamSection from '../../components/LiveStream/LiveStreamSection';
+import TraceEventMedia from '../../components/TraceEventMedia/TraceEventMedia';
 import { traceEventApi } from '../../core/api/traceEvent.api';
 import { useAuth } from '../../core/hooks/useAuth';
 import {
@@ -844,6 +845,11 @@ const TraceDetailPage: React.FC = () => {
                     >
                       {event.description}
                     </p>
+
+                    <TraceEventMedia
+                      images={event.images}
+                      videos={event.videos}
+                    />
 
                     {event.details && Object.keys(event.details).length > 0 && (
                       <div
