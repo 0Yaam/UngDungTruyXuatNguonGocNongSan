@@ -10,6 +10,7 @@ COPY . .
 ARG REACT_APP_API_URL=/api/v1
 ENV REACT_APP_API_URL=${REACT_APP_API_URL}
 
+RUN cp -R node_modules/@designcodeio/threeui/lib-dist/assets/landing-pages/inner-green-assets public/
 RUN npm run build
 
 FROM nginx:1.27-alpine

@@ -3,7 +3,7 @@ import env from './env';
 import traceabilityABI from '../../abi/Traceability.json';
 
 let provider: ethers.JsonRpcProvider;
-let signer: ethers.Wallet;
+let signer: ethers.NonceManager;
 let contract: ethers.Contract;
 
 const getProvider = (): ethers.JsonRpcProvider => {
@@ -13,9 +13,11 @@ const getProvider = (): ethers.JsonRpcProvider => {
   return provider;
 };
 
-const getSigner = (): ethers.Wallet => {
+const getSigner = (): ethers.NonceManager => {
   if (!signer) {
-    signer = new ethers.Wallet(env.BLOCKCHAIN_PRIVATE_KEY, getProvider());
+    signer = new ethers.NonceManager(
+      new ethers.Wallet(env.BLOCKCHAIN_PRIVATE_KEY, getProvider())
+    );
   }
   return signer;
 };

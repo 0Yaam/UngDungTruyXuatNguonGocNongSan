@@ -32,10 +32,17 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
   }, []);
 
   useEffect(() => {
-    if (!aiTaskKey || compact) {
+    const phoneOffline =
+      camera.source_type === 'phone' && camera.status === 'offline';
+
+    if (!aiTaskKey || compact || phoneOffline) {
       setAnalysis(undefined);
       setAnalyzing(false);
-      setAnalysisError('');
+      setAnalysisError(
+        phoneOffline && aiTaskKey
+          ? 'Điện thoại camera đang mất kết nối; hãy mở chế độ phát camera rồi thử lại.'
+          : ''
+      );
       return;
     }
     let stopped = false;
@@ -63,7 +70,13 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
       stopped = true;
       if (timer) window.clearTimeout(timer);
     };
-  }, [aiTaskKey, camera._id, compact]);
+  }, [
+    aiTaskKey,
+    camera._id,
+    camera.source_type,
+    camera.status,
+    compact,
+  ]);
 
   const detections = analysis?.result?.detections || [];
   const topDisease = analysis?.result?.top_disease;
