@@ -48,7 +48,7 @@ curl -X POST http://localhost:5000/api/v1/auth/register \
 
 ## Ứng dụng di động Flutter
 
-Cài [Flutter](https://docs.flutter.dev/get-started/install), thiết lập thiết bị hoặc trình giả lập, sau đó chạy:
+Cài [Flutter](https://docs.flutter.dev/get-started/install), Android Studio/Android SDK và thiết lập thiết bị hoặc trình giả lập. Chạy `flutter doctor -v` để kiểm tra môi trường, sau đó:
 
 ```bash
 cd "Source code/app"
@@ -63,6 +63,12 @@ flutter run --dart-define=API_BASE_URL=http://IP_MAY_TINH:5000/api/v1
 ```
 
 Cho phép thiết bị truy cập cổng 5000 qua tường lửa nếu cần.
+
+Dự án Android dùng Gradle 8.14, tương thích với JDK 17 hoặc 21. Nếu `flutter doctor -v` báo Java 25, chọn một JDK tương thích trước khi build:
+
+```bash
+flutter config --jdk-dir="DUONG_DAN_DEN_JDK_17_HOAC_21"
+```
 
 ## Dừng và chạy lại
 
