@@ -5,3 +5,4 @@
 Source code/api/uploads/*
 !Source code/api/uploads/.gitkeep
 !Source code/api/uploads/sample-media/
+Source code/web/public/inner-green-assets/

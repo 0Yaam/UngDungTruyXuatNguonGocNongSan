@@ -19,4 +19,5 @@ set -a
 set +a
 
 echo "Starting API with contract: ${CONTRACT_ADDRESS:-missing}"
+node dist/scripts/sync-blockchain-state.js || echo "Warning: blockchain state reconciliation skipped or failed; continuing API startup."
 exec node dist/index.js
