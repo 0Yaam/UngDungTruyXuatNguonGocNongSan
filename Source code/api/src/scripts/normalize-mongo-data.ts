@@ -19,6 +19,7 @@ import {
   createBatchOnChain,
   recordActionOnChain,
 } from '../services/blockchain';
+import { seedShowcaseDemo } from './demo-showcase-data';
 
 const oid = (value: string) => new Types.ObjectId(value);
 const DEFAULT_USER_AVATAR = '/uploads/sample-media/default-avatar.svg';
@@ -275,7 +276,7 @@ const EVENT_MEDIA: Record<
 > = {
   '6a0fda8090c8a58380d6d8d9': {
     images: [sampleImage('mango-harvest.png')],
-    videos: [sampleVideo('harvest-field-video.mp4')],
+    videos: [sampleVideo('demo-harvest-field.mp4')],
     details: {
       harvestTeam: 'Tổ thu hoạch Cái Bè',
       qualityGrade: 'Loại A',
@@ -292,7 +293,7 @@ const EVENT_MEDIA: Record<
   },
   '6a0fda8090c8a58380d6d8da': {
     images: [sampleImage('fruit-packaging.png')],
-    videos: [sampleVideo('packing-line-video.mp4')],
+    videos: [sampleVideo('demo-packing-line.mp4')],
     details: {
       packageType: 'Thùng carton 5 kg',
       packageCount: 160,
@@ -349,7 +350,7 @@ const SAMPLE_TRACE_EVENTS: {
       storageTemperatureC: 12,
     },
     images: [sampleImage('fruit-packaging.png')],
-    videos: [sampleVideo('packing-line-video.mp4')],
+    videos: [sampleVideo('demo-packing-line.mp4')],
   },
   {
     key: 'tomato-cold-shipping-demo',
@@ -362,7 +363,7 @@ const SAMPLE_TRACE_EVENTS: {
       distanceKm: 18,
       temperatureC: 8.5,
     },
-    videos: [sampleVideo('harvest-field-video.mp4')],
+    videos: [sampleVideo('demo-harvest-field.mp4')],
   },
 ];
 
@@ -566,7 +567,22 @@ async function ensureHarvestEvents(createdBy: Types.ObjectId) {
   return { harvestEventsUpserted };
 }
 
-async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
+const FARMER_DEMO_AREA_IDS = new Set([
+  '6b1000000000000000000001',
+  '6b1000000000000000000002',
+  '6b1000000000000000000003',
+]);
+const FARMER_DEMO_PRODUCT_IDS = new Set([
+  '6b2000000000000000000001',
+  '6b2000000000000000000002',
+  '6b2000000000000000000003',
+]);
+
+async function seedFarmingAreaDemo(createdBy: Types.ObjectId, farmerUserId?: Types.ObjectId) {
+  const resolveAreaOwner = (id: string) =>
+    farmerUserId && FARMER_DEMO_AREA_IDS.has(id) ? farmerUserId : createdBy;
+  const resolveProductOwner = (id: string) =>
+    farmerUserId && FARMER_DEMO_PRODUCT_IDS.has(id) ? farmerUserId : createdBy;
   const areas = [
     {
       _id: oid('6b1000000000000000000001'),
@@ -616,7 +632,7 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
       {
         $set: {
           ...area,
-          owner: createdBy,
+          owner: resolveAreaOwner(area._id.toString()),
           certifications: [],
           status: 'active',
         },
@@ -713,7 +729,7 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
         $set: {
           ...product,
           status: 'active',
-          created_by: createdBy,
+          created_by: resolveProductOwner(product._id.toString()),
           isDeleted: false,
         },
       },
@@ -784,7 +800,7 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
       description: 'Phân loại theo kích thước, làm sạch và đóng thùng có tem QR truy xuất.',
       details: { grade: 'Loại 1', package: 'Thùng carton 10 kg', temperature: '18°C' },
       images: [sampleImage('fruit-packaging.png')],
-      videos: [sampleVideo('packing-line-video.mp4')],
+      videos: [sampleVideo('demo-packing-line.mp4')],
     },
     {
       key: 'area-demo-mango-shipping',
@@ -793,7 +809,7 @@ async function seedFarmingAreaDemo(createdBy: Types.ObjectId) {
       description: 'Bàn giao lô xoài cho xe lạnh và vận chuyển đến trung tâm phân phối TP. Hồ Chí Minh.',
       details: { vehicle: '51D-123.45', driver: 'Nguyễn Văn Bình', temperature: '9°C', destination: 'Quận 7, TP. Hồ Chí Minh' },
       images: [sampleImage('mango-harvest.png')],
-      videos: [sampleVideo('harvest-field-video.mp4')],
+      videos: [sampleVideo('demo-harvest-field.mp4')],
     },
     {
       key: 'area-demo-lettuce-water',
@@ -1189,13 +1205,15 @@ async function ensureProductImages() {
   return { productsUpdated };
 }
 
-async function seedDemoCertifications(createdBy: Types.ObjectId) {
+async function seedDemoCertifications(createdBy: Types.ObjectId, farmerUserId?: Types.ObjectId) {
+  const resolveHolder = (areaId: string) =>
+    farmerUserId && FARMER_DEMO_AREA_IDS.has(areaId) ? farmerUserId : createdBy;
   const certifications = [
     {
       _id: oid('6b3000000000000000000001'), name: 'Chứng nhận VietGAP vùng xoài Cái Bè', type: 'VietGAP',
       issuing_authority: 'Trung tâm Chất lượng Nông lâm thủy sản vùng 6', certificate_number: 'DEMO-VIETGAP-2026-001',
       issue_date: new Date('2026-06-15T00:00:00.000Z'), expiry_date: new Date('2027-06-15T00:00:00.000Z'),
-      scope: 'Canh tác, thu hoạch và sơ chế xoài', status: 'valid', holder: createdBy,
+      scope: 'Canh tác, thu hoạch và sơ chế xoài', status: 'valid', holder: resolveHolder('6b1000000000000000000001'),
       farming_area: oid('6b1000000000000000000001'), products: [oid('6b2000000000000000000001')],
       document_url: '/uploads/sample-media/demo-vietgap-certificate.txt',
     },
@@ -1203,21 +1221,21 @@ async function seedDemoCertifications(createdBy: Types.ObjectId) {
       _id: oid('6b3000000000000000000002'), name: 'GlobalGAP nhà màng rau thủy canh', type: 'GlobalGAP',
       issuing_authority: 'Control Union Vietnam', certificate_number: 'DEMO-GLOBALGAP-2026-002',
       issue_date: new Date('2026-03-20T00:00:00.000Z'), expiry_date: new Date('2027-03-20T00:00:00.000Z'),
-      scope: 'Sản xuất rau thủy canh trong nhà màng', status: 'valid', holder: createdBy,
+      scope: 'Sản xuất rau thủy canh trong nhà màng', status: 'valid', holder: resolveHolder('6b1000000000000000000002'),
       farming_area: oid('6b1000000000000000000002'), products: [oid('6b2000000000000000000002')],
     },
     {
       _id: oid('6b3000000000000000000003'), name: 'Chứng nhận hữu cơ vùng bưởi', type: 'Organic',
       issuing_authority: 'Tổ chức chứng nhận Nông nghiệp Việt Nam', certificate_number: 'DEMO-ORGANIC-2025-003',
       issue_date: new Date('2025-11-15T00:00:00.000Z'), expiry_date: new Date('2026-11-15T00:00:00.000Z'),
-      scope: 'Vùng trồng bưởi và quản lý đầu vào hữu cơ', status: 'valid', holder: createdBy,
+      scope: 'Vùng trồng bưởi và quản lý đầu vào hữu cơ', status: 'valid', holder: resolveHolder('6b1000000000000000000003'),
       farming_area: oid('6b1000000000000000000003'), products: [oid('6b2000000000000000000003')],
     },
     {
       _id: oid('6b3000000000000000000004'), name: 'HACCP khu đóng gói rau quả', type: 'HACCP',
       issuing_authority: 'Bureau Veritas Vietnam', certificate_number: 'DEMO-HACCP-2025-004',
       issue_date: new Date('2025-08-31T00:00:00.000Z'), expiry_date: new Date('2026-08-31T00:00:00.000Z'),
-      scope: 'Sơ chế và đóng gói rau quả tươi', status: 'expired', holder: createdBy,
+      scope: 'Sơ chế và đóng gói rau quả tươi', status: 'expired', holder: resolveHolder('6b1000000000000000000004'),
       farming_area: oid('6b1000000000000000000004'), products: [oid('6b2000000000000000000004')],
     },
   ] as const;
@@ -1242,28 +1260,34 @@ async function seedDemoCameras(owners: Record<string, Types.ObjectId>, fallbackO
       _id: oid('6b4000000000000000000001'), name: 'Nhà màng cà chua - Luống 01', code: 'CAM-DEMO-TOMATO-01',
       description: 'Camera demo giám sát lá cà chua và chạy MobileNetV2 khi chọn tác vụ AI.',
       source_type: 'mjpeg', purpose: 'greenhouse', playback_url: 'http://localhost:3000/uploads/sample-media/disease-tests/tomato/tomato-early-blight.png',
-      snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/disease-tests/tomato/tomato-early-blight.png',
+      snapshot_url: '/uploads/sample-media/disease-tests/tomato/tomato-early-blight.png',
       farming_area: oid('6b1000000000000000000002'), product: null,
       owner: owners.farmer || fallbackOwner, location: 'Nhà màng A · Luống cà chua 01', is_enabled: true,
-      status_override: 'online', last_seen: new Date(), metadata: { seed_key: 'demo-camera-tomato', source: 'normalized-demo-data' },
+      status_override: 'online', last_seen: new Date(),
+      ingest_key_hash: createHash('sha256').update('DEMO-TOMATO-2026').digest('hex'),
+      metadata: { seed_key: 'demo-camera-tomato', source: 'normalized-demo-data' },
     },
     {
       _id: oid('6b4000000000000000000002'), name: 'Vườn ớt chuông - Khu ươm', code: 'CAM-DEMO-PEPPER-02',
       description: 'Camera demo có snapshot lá ớt chuông để thử chẩn đoán bệnh bằng ONNX.',
       source_type: 'mjpeg', purpose: 'nursery', playback_url: 'http://localhost:3000/uploads/sample-media/disease-tests/bell-pepper/bell-pepper-bacterial-spot.png',
-      snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/disease-tests/bell-pepper/bell-pepper-bacterial-spot.png',
+      snapshot_url: '/uploads/sample-media/disease-tests/bell-pepper/bell-pepper-bacterial-spot.png',
       farming_area: oid('6b1000000000000000000001'), product: null,
       owner: owners.farmer || fallbackOwner, location: 'Khu ươm giống · Dãy B', is_enabled: true,
-      status_override: 'online', last_seen: new Date(), metadata: { seed_key: 'demo-camera-pepper', source: 'normalized-demo-data' },
+      status_override: 'online', last_seen: new Date(),
+      ingest_key_hash: createHash('sha256').update('DEMO-PEPPER-2026').digest('hex'),
+      metadata: { seed_key: 'demo-camera-pepper', source: 'normalized-demo-data' },
     },
     {
       _id: oid('6b4000000000000000000003'), name: 'Khu đóng gói nông sản', code: 'CAM-DEMO-PACKING-03',
       description: 'Camera demo theo dõi khâu phân loại và đóng gói.', source_type: 'mjpeg', purpose: 'storage',
       playback_url: 'http://localhost:3000/uploads/sample-media/fruit-packaging.png',
-      snapshot_url: 'http://127.0.0.1:5000/uploads/sample-media/fruit-packaging.png',
+      snapshot_url: '/uploads/sample-media/fruit-packaging.png',
       farming_area: oid('6b1000000000000000000004'), product: oid('6b2000000000000000000004'),
       owner: owners.manager || fallbackOwner, location: 'Nhà sơ chế · Băng chuyền 01', is_enabled: true,
-      status_override: 'online', last_seen: new Date(), metadata: { seed_key: 'demo-camera-packing', source: 'normalized-demo-data' },
+      status_override: 'online', last_seen: new Date(),
+      ingest_key_hash: createHash('sha256').update('DEMO-PACKING-2026').digest('hex'),
+      metadata: { seed_key: 'demo-camera-packing', source: 'normalized-demo-data' },
     },
     {
       _id: oid('6b4000000000000000000004'), name: 'Điện thoại Tailscale Demo', code: 'CAM-DEMO-PHONE-04',
@@ -1346,13 +1370,16 @@ async function syncDemoBlockchain() {
 async function main() {
   await connectDB(env.DB_URI);
   const demoUsers = await ensureDemoUsers();
-  const fallbackUser = await User.findOne({ role: 'admin', isActive: true }).sort({ createdAt: 1 });
+  // Dữ liệu demo thuộc tài khoản demo.admin để đăng nhập bằng tài khoản này thấy đầy đủ.
+  const fallbackUser =
+    (await User.findById(demoUsers.admin)) ||
+    (await User.findOne({ role: 'admin', isActive: true }).sort({ createdAt: 1 }));
   if (!fallbackUser) throw new Error('Không tìm thấy tài khoản quản trị đang hoạt động.');
 
   const repairedReferences = await normalizeBaseData(fallbackUser._id);
   const harvestEvents = await ensureHarvestEvents(fallbackUser._id);
-  const farmingAreaDemo = await seedFarmingAreaDemo(fallbackUser._id);
-  const certifications = await seedDemoCertifications(fallbackUser._id);
+  const farmingAreaDemo = await seedFarmingAreaDemo(fallbackUser._id, demoUsers.farmer);
+  const certifications = await seedDemoCertifications(fallbackUser._id, demoUsers.farmer);
   const cameras = await seedDemoCameras(demoUsers, fallbackUser._id);
   const productAreaLinks = await attachProductsToExistingFarmingAreas();
   const organizations = await seedOrganizations(fallbackUser._id);
@@ -1362,6 +1389,7 @@ async function main() {
   const disease = await seedDiseaseDetections(fallbackUser._id);
   const inventory = await normalizeInventory(fallbackUser._id);
   const productImages = await ensureProductImages();
+  const showcase = await seedShowcaseDemo(fallbackUser._id, organizations, demoUsers.farmer);
   const blockchainSync = await syncDemoBlockchain();
 
   const counts = {
@@ -1378,7 +1406,7 @@ async function main() {
     inventoryTransactions: await InventoryTransaction.countDocuments(),
   };
 
-  console.log(JSON.stringify({ success: true, repairedReferences, harvestEvents, farmingAreaDemo, certifications, cameras, productAreaLinks, traceEventMedia, disease, inventory, productImages, blockchainSync, counts }, null, 2));
+  console.log(JSON.stringify({ success: true, repairedReferences, harvestEvents, farmingAreaDemo, certifications, cameras, productAreaLinks, traceEventMedia, disease, inventory, productImages, showcase, blockchainSync, counts }, null, 2));
 }
 
 main()
