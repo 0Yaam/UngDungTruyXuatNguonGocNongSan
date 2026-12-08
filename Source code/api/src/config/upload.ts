@@ -1,10 +1,11 @@
 import multer from 'multer';
 import path from 'path';
-import { promises as fs } from 'fs';
+import fsSync, { promises as fs } from 'fs';
 import { RequestHandler } from 'express';
 import { BadRequestError } from '../utils/errors';
 
 export const UPLOAD_DIR = path.resolve(__dirname, '..', '..', 'uploads');
+fsSync.mkdirSync(UPLOAD_DIR, { recursive: true });
 export const UPLOAD_PATH = 'uploads';
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const MAX_MEDIA_FILE_SIZE = 50 * 1024 * 1024; // 50MB
@@ -23,13 +24,25 @@ const ALLOWED_MEDIA_MIMETYPES = [
   'video/webm',
 ];
 
+const MIME_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'video/mp4': '.mp4',
+  'video/quicktime': '.mov',
+  'video/x-msvideo': '.avi',
+  'video/x-matroska': '.mkv',
+  'video/webm': '.webm',
+};
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
     cb(null, UPLOAD_DIR);
   },
   filename: (_req, file, cb) => {
     const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-    const ext = path.extname(file.originalname);
+    const ext = MIME_EXTENSIONS[file.mimetype] || '.bin';
     cb(null, `${uniqueSuffix}${ext}`);
   },
 });

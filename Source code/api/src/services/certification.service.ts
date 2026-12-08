@@ -1,17 +1,41 @@
 import Certification from '../models/Certification';
 import FarmingArea from '../models/FarmingArea';
 import { BadRequestError, NotFoundError } from '../utils/errors';
+import { validateSafeDocumentUrl } from '../utils/urlValidation';
+
+export const syncExpiredCertificationStatuses = async () => {
+  await Certification.updateMany(
+    { status: 'valid', expiry_date: { $lt: new Date() } },
+    { $set: { status: 'expired' } }
+  );
+};
+
+const syncExpiredStatuses = syncExpiredCertificationStatuses;
+
+const parseValidDate = (value: Date | string, label: string): Date => {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new BadRequestError(`${label} không hợp lệ`);
+  }
+  return parsed;
+};
+
+const validateDocumentUrl = (url?: string): string | undefined =>
+  validateSafeDocumentUrl(url, 'Đường dẫn tài liệu chứng nhận không hợp lệ');
 
 export const getAllCertifications = async () => {
+  await syncExpiredStatuses();
   return Certification.find({})
-    .populate('holder', 'first_name last_name email')
+    .populate('holder', 'first_name last_name')
     .populate('farming_area', 'name address')
-    .populate('products', 'name category');
+    .populate('products', 'name category')
+    .sort({ expiry_date: 1 });
 };
 
 export const getCertificationById = async (certificationId: string) => {
+  await syncExpiredStatuses();
   const certification = await Certification.findById(certificationId)
-    .populate('holder', 'first_name last_name email')
+    .populate('holder', 'first_name last_name')
     .populate('farming_area', 'name address')
     .populate('products', 'name category');
 
@@ -23,15 +47,17 @@ export const getCertificationById = async (certificationId: string) => {
 };
 
 export const getCertificationsByHolder = async (userId: string) => {
+  await syncExpiredStatuses();
   return Certification.find({ holder: userId })
-    .populate('holder', 'first_name last_name email')
+    .populate('holder', 'first_name last_name')
     .populate('farming_area', 'name address')
     .populate('products', 'name category');
 };
 
 export const getCertificationsByFarmingArea = async (areaId: string) => {
+  await syncExpiredStatuses();
   return Certification.find({ farming_area: areaId })
-    .populate('holder', 'first_name last_name email')
+    .populate('holder', 'first_name last_name')
     .populate('farming_area', 'name address')
     .populate('products', 'name category');
 };
@@ -42,8 +68,8 @@ export const createCertification = async (
     type: 'VietGAP' | 'GlobalGAP' | 'Organic' | 'HACCP' | 'ISO22000' | 'Other';
     issuing_authority: string;
     certificate_number: string;
-    issue_date: Date;
-    expiry_date: Date;
+    issue_date: Date | string;
+    expiry_date: Date | string;
     scope?: string;
     document_url?: string;
     farming_area?: string;
@@ -52,50 +78,65 @@ export const createCertification = async (
   userId: string
 ) => {
   if (
-    !data.name ||
+    !data.name?.trim() ||
     !data.type ||
-    !data.issuing_authority ||
-    !data.certificate_number ||
+    !data.issuing_authority?.trim() ||
+    !data.certificate_number?.trim() ||
     !data.issue_date ||
     !data.expiry_date
   ) {
     throw new BadRequestError('Vui lòng điền đầy đủ thông tin chứng nhận');
   }
 
-  // Check if certificate number already exists
-  const existingCert = await Certification.findOne({
-    certificate_number: data.certificate_number,
-  });
+  const certNumber = data.certificate_number.trim();
+  const existingCert = await Certification.findOne({ certificate_number: certNumber });
   if (existingCert) {
     throw new BadRequestError('Số chứng nhận đã tồn tại trong hệ thống');
   }
 
-  // Validate dates
-  const issueDate = new Date(data.issue_date);
-  const expiryDate = new Date(data.expiry_date);
+  const issueDate = parseValidDate(data.issue_date, 'Ngày cấp');
+  const expiryDate = parseValidDate(data.expiry_date, 'Ngày hết hạn');
   if (expiryDate <= issueDate) {
     throw new BadRequestError('Ngày hết hạn phải sau ngày cấp');
   }
 
-  // Determine initial status based on expiry date
-  const now = new Date();
-  const status = expiryDate < now ? 'expired' : 'valid';
+  let holderId = userId;
+  const farmingAreaId = data.farming_area?.trim() || undefined;
+  if (farmingAreaId) {
+    const area = await FarmingArea.findById(farmingAreaId).select('owner');
+    if (!area) {
+      throw new NotFoundError(`Không tìm thấy vùng canh tác ${farmingAreaId}`);
+    }
+    if (area.owner) {
+      holderId = area.owner.toString();
+    }
+  }
+
+  const status = expiryDate < new Date() ? 'expired' : 'valid';
 
   const certification = await Certification.create({
-    ...data,
-    holder: userId,
+    name: data.name.trim(),
+    type: data.type,
+    issuing_authority: data.issuing_authority.trim(),
+    certificate_number: certNumber,
+    issue_date: issueDate,
+    expiry_date: expiryDate,
+    scope: data.scope?.trim(),
+    document_url: validateDocumentUrl(data.document_url),
+    farming_area: farmingAreaId,
+    products: Array.isArray(data.products) ? data.products : [],
+    holder: holderId,
     status,
   });
 
-  // Sync: Add certification to FarmingArea.certifications[]
-  if (data.farming_area) {
+  if (farmingAreaId) {
     await FarmingArea.findByIdAndUpdate(
-      data.farming_area,
+      farmingAreaId,
       { $addToSet: { certifications: certification._id } }
     );
   }
 
-  return certification;
+  return getCertificationById(certification._id.toString());
 };
 
 export const updateCertification = async (
@@ -105,64 +146,119 @@ export const updateCertification = async (
     type: 'VietGAP' | 'GlobalGAP' | 'Organic' | 'HACCP' | 'ISO22000' | 'Other';
     issuing_authority: string;
     certificate_number: string;
-    issue_date: Date;
-    expiry_date: Date;
+    issue_date: Date | string;
+    expiry_date: Date | string;
     scope: string;
     document_url: string;
     status: 'valid' | 'expired' | 'revoked';
-    farming_area: string;
+    farming_area: string | null;
     products: string[];
   }>
 ) => {
-  // If updating certificate_number, check for duplicates
-  if (data.certificate_number) {
-    const existingCert = await Certification.findOne({
-      certificate_number: data.certificate_number,
-      _id: { $ne: certificationId },
-    });
-    if (existingCert) {
-      throw new BadRequestError('Số chứng nhận đã tồn tại trong hệ thống');
-    }
-  }
-
-  // Validate dates if both are provided
-  if (data.issue_date && data.expiry_date) {
-    const issueDate = new Date(data.issue_date);
-    const expiryDate = new Date(data.expiry_date);
-    if (expiryDate <= issueDate) {
-      throw new BadRequestError('Ngày hết hạn phải sau ngày cấp');
-    }
-  }
-
-  // Get old certification to check farming_area change
   const oldCert = await Certification.findById(certificationId);
   if (!oldCert) {
     throw new NotFoundError(`Không tìm thấy chứng nhận ${certificationId}`);
   }
 
-  const certification = await Certification.findByIdAndUpdate(
-    certificationId,
-    data,
-    {
-      new: true,
-      runValidators: true,
+  const updatePayload: Record<string, unknown> = {};
+  const unsetPayload: Record<string, unknown> = {};
+
+  if ('name' in data) {
+    const trimmedName = typeof data.name === 'string' ? data.name.trim() : '';
+    if (!trimmedName) throw new BadRequestError('Vui lòng nhập tên chứng nhận');
+    updatePayload.name = trimmedName;
+  }
+  if (data.type) updatePayload.type = data.type;
+  if ('issuing_authority' in data) {
+    const trimmedAuthority =
+      typeof data.issuing_authority === 'string' ? data.issuing_authority.trim() : '';
+    if (!trimmedAuthority) throw new BadRequestError('Vui lòng nhập tổ chức cấp chứng nhận');
+    updatePayload.issuing_authority = trimmedAuthority;
+  }
+  if ('certificate_number' in data) {
+    const certNumber =
+      typeof data.certificate_number === 'string' ? data.certificate_number.trim() : '';
+    if (!certNumber) throw new BadRequestError('Vui lòng nhập số chứng nhận');
+    const existingCert = await Certification.findOne({
+      certificate_number: certNumber,
+      _id: { $ne: certificationId },
+    });
+    if (existingCert) {
+      throw new BadRequestError('Số chứng nhận đã tồn tại trong hệ thống');
     }
-  );
+    updatePayload.certificate_number = certNumber;
+  }
 
-  // Sync: Update FarmingArea.certifications[] if farming_area changed
-  if (data.farming_area !== undefined) {
+  const effectiveIssueDate = data.issue_date
+    ? parseValidDate(data.issue_date, 'Ngày cấp')
+    : oldCert.issue_date;
+  const effectiveExpiryDate = data.expiry_date
+    ? parseValidDate(data.expiry_date, 'Ngày hết hạn')
+    : oldCert.expiry_date;
+
+  if (effectiveExpiryDate <= effectiveIssueDate) {
+    throw new BadRequestError('Ngày hết hạn phải sau ngày cấp');
+  }
+  if (data.issue_date) updatePayload.issue_date = effectiveIssueDate;
+  if (data.expiry_date) updatePayload.expiry_date = effectiveExpiryDate;
+
+  if (typeof data.scope === 'string') updatePayload.scope = data.scope.trim();
+  if (data.document_url !== undefined) {
+    const validated = validateDocumentUrl(data.document_url);
+    if (validated) {
+      updatePayload.document_url = validated;
+    } else {
+      unsetPayload.document_url = 1;
+    }
+  }
+  if (Array.isArray(data.products)) updatePayload.products = data.products;
+
+  if (data.status !== undefined && !['valid', 'expired', 'revoked'].includes(data.status)) {
+    throw new BadRequestError('Trạng thái chứng nhận không hợp lệ');
+  }
+  if (data.status === 'revoked') {
+    updatePayload.status = 'revoked';
+  } else if (
+    data.status === 'valid' ||
+    data.status === 'expired' ||
+    (data.expiry_date && oldCert.status !== 'revoked')
+  ) {
+    updatePayload.status = effectiveExpiryDate < new Date() ? 'expired' : 'valid';
+  }
+
+  const hasAreaUpdate = 'farming_area' in data;
+  const newAreaId = typeof data.farming_area === 'string' ? data.farming_area.trim() : '';
+  if (hasAreaUpdate) {
+    if (newAreaId) {
+      const area = await FarmingArea.findById(newAreaId).select('owner');
+      if (!area) {
+        throw new NotFoundError(`Không tìm thấy vùng canh tác ${newAreaId}`);
+      }
+      updatePayload.farming_area = newAreaId;
+      if (area.owner) updatePayload.holder = area.owner;
+    } else {
+      unsetPayload.farming_area = 1;
+    }
+  }
+
+  const updateDoc: Record<string, unknown> = { $set: updatePayload };
+  if (Object.keys(unsetPayload).length > 0) {
+    updateDoc.$unset = unsetPayload;
+  }
+
+  await Certification.findByIdAndUpdate(certificationId, updateDoc, {
+    new: true,
+    runValidators: true,
+  });
+
+  if (hasAreaUpdate) {
     const oldAreaId = oldCert.farming_area?.toString();
-    const newAreaId = data.farming_area;
-
-    // Remove from old area
     if (oldAreaId && oldAreaId !== newAreaId) {
       await FarmingArea.findByIdAndUpdate(
         oldAreaId,
         { $pull: { certifications: certificationId } }
       );
     }
-
-    // Add to new area
     if (newAreaId && newAreaId !== oldAreaId) {
       await FarmingArea.findByIdAndUpdate(
         newAreaId,
@@ -171,7 +267,7 @@ export const updateCertification = async (
     }
   }
 
-  return certification;
+  return getCertificationById(certificationId);
 };
 
 export const deleteCertification = async (certificationId: string) => {
@@ -181,7 +277,6 @@ export const deleteCertification = async (certificationId: string) => {
     throw new NotFoundError(`Không tìm thấy chứng nhận ${certificationId}`);
   }
 
-  // Sync: Remove certification from FarmingArea.certifications[]
   if (certification.farming_area) {
     await FarmingArea.findByIdAndUpdate(
       certification.farming_area,

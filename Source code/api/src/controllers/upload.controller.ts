@@ -3,7 +3,7 @@ import { StatusCodes } from 'http-status-codes';
 import fs from 'fs';
 import path from 'path';
 import { BadRequestError, NotFoundError } from '../utils/errors';
-import { UPLOAD_PATH } from '../config/upload';
+import { UPLOAD_DIR, UPLOAD_PATH } from '../config/upload';
 
 interface ImageResponse {
   path: string;
@@ -65,9 +65,14 @@ export const deleteImage = async (req: Request, res: Response) => {
 
   // Prevent directory traversal attacks
   const sanitizedFilename = path.basename(filename);
-  const filePath = path.join(UPLOAD_PATH, sanitizedFilename);
+  const filePath = path.resolve(UPLOAD_DIR, sanitizedFilename);
 
-  if (!fs.existsSync(filePath)) {
+  if (
+    sanitizedFilename !== filename ||
+    path.dirname(filePath) !== UPLOAD_DIR ||
+    !fs.existsSync(filePath) ||
+    !fs.statSync(filePath).isFile()
+  ) {
     throw new NotFoundError('Không tìm thấy file');
   }
 

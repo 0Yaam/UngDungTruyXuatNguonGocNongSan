@@ -12,7 +12,11 @@ export {
   getBlockchainWriteContract,
   decodeTraceabilityTransaction,
 } from './client.service';
-export { createBatchOnChain, recordActionOnChain } from './write.service';
+export {
+  createBatchOnChain,
+  ensureBatchOnChain,
+  recordActionOnChain,
+} from './write.service';
 export {
   batchExistsOnChain,
   getBatchBlockchainSnapshot,

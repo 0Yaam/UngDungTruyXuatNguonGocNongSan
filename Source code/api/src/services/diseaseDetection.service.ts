@@ -128,17 +128,26 @@ export const getDetections = async (
 ) => {
   assertInternalAccess(userRole);
   const query: Record<string, unknown> = {};
-  if (filters.product) query.product = filters.product;
-  if (filters.risk) query.overall_risk = filters.risk;
+  const productFilter =
+    typeof filters.product === 'string' ? filters.product.trim() : '';
+  if (productFilter) {
+    query.product = productFilter;
+  }
+  if (
+    typeof filters.risk === 'string' &&
+    ['low', 'medium', 'high'].includes(filters.risk)
+  ) {
+    query.overall_risk = filters.risk;
+  }
 
   if (userRole === 'farmer') {
     const ownedProductIds = await Product.find({
       created_by: userId,
       isDeleted: { $ne: true },
     }).distinct('_id');
-    query.product = filters.product
+    query.product = productFilter
       ? {
-          $in: ownedProductIds.filter((id) => id.toString() === filters.product),
+          $in: ownedProductIds.filter((id) => id.toString() === productFilter),
         }
       : { $in: ownedProductIds };
   }
@@ -242,7 +251,7 @@ export const createDetection = async (
 
   try {
     await detection.populate([
-      { path: 'product', select: 'name category origin status' },
+      { path: 'product', select: 'name category origin status created_by' },
       { path: 'detected_by', select: 'first_name last_name email' },
     ]);
   } catch (error) {

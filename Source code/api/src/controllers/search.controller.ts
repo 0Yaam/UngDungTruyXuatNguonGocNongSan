@@ -70,6 +70,7 @@ export const searchEvents = async (req: Request, res: Response) => {
       'HARVESTING',
       'PACKAGING',
       'SHIPPING',
+      'STATUS_UPDATE',
     ];
     if (!validEventTypes.includes(filters.eventType)) {
       throw new BadRequestError(

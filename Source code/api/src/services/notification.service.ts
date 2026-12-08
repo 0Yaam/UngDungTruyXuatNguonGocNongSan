@@ -103,16 +103,28 @@ export const deleteNotification = async (notificationId: string, userId: string)
 
 // Helper functions to create specific notifications
 
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  SEEDING: 'Gieo hạt',
+  FERTILIZING: 'Bón phân',
+  WATERING: 'Tưới nước',
+  PEST_CONTROL: 'Phòng trừ sâu bệnh',
+  HARVESTING: 'Thu hoạch',
+  PACKAGING: 'Đóng gói',
+  SHIPPING: 'Vận chuyển',
+  STATUS_UPDATE: 'Cập nhật trạng thái',
+};
+
 export const notifyTraceEventAdded = async (
   productOwnerId: string,
   productName: string,
   eventType: string,
   productId: string
 ) => {
+  const eventLabel = EVENT_TYPE_LABELS[eventType] || eventType;
   return createNotification({
     recipient: productOwnerId,
-    title: 'Sự kiện mới được thêm',
-    message: `Sự kiện "${eventType}" đã được thêm vào sản phẩm "${productName}"`,
+    title: 'Nhật ký mới được ghi nhận',
+    message: `Hoạt động "${eventLabel}" đã được thêm vào lô "${productName}"`,
     type: 'info',
     category: 'trace_event',
     relatedEntity: {
@@ -150,15 +162,16 @@ export const notifyProductStatusChanged = async (
 ) => {
   const statusLabels: Record<string, string> = {
     draft: 'Bản nháp',
-    active: 'Đang hoạt động',
-    completed: 'Hoàn thành',
+    active: 'Đang theo dõi',
+    completed: 'Hoàn tất',
+    recalled: 'Đã thu hồi',
   };
 
   return createNotification({
     recipient: creatorId,
-    title: 'Trạng thái sản phẩm đã thay đổi',
-    message: `Sản phẩm "${productName}" đã chuyển từ "${statusLabels[oldStatus] || oldStatus}" sang "${statusLabels[newStatus] || newStatus}"`,
-    type: 'success',
+    title: newStatus === 'recalled' ? 'Cảnh báo thu hồi lô hàng' : 'Trạng thái sản phẩm đã thay đổi',
+    message: `Lô "${productName}" đã chuyển từ "${statusLabels[oldStatus] || oldStatus}" sang "${statusLabels[newStatus] || newStatus}"`,
+    type: newStatus === 'recalled' ? 'warning' : 'success',
     category: 'product',
     relatedEntity: {
       type: 'product',
@@ -168,10 +181,14 @@ export const notifyProductStatusChanged = async (
 };
 
 export const checkAndNotifyExpiringCertifications = async () => {
-  // This function should be called periodically (e.g., via a cron job)
+  // Sync already-expired statuses first, then notify holders about certs expiring within 7 days
   const Certification = (await import('../models/Certification')).default;
   
   const now = new Date();
+  const expiredSync = await Certification.updateMany(
+    { status: 'valid', expiry_date: { $lt: now } },
+    { $set: { status: 'expired' } }
+  );
   const sevenDaysFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
   const expiringCertifications = await Certification.find({
@@ -184,6 +201,7 @@ export const checkAndNotifyExpiringCertifications = async () => {
 
   const notifications = [];
   for (const cert of expiringCertifications) {
+    if (!cert.holder) continue;
     const daysUntilExpiry = Math.ceil(
       (cert.expiry_date.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)
     );
@@ -208,6 +226,7 @@ export const checkAndNotifyExpiringCertifications = async () => {
   }
 
   return {
+    expiredUpdated: expiredSync.modifiedCount,
     checked: expiringCertifications.length,
     notified: notifications.length,
   };

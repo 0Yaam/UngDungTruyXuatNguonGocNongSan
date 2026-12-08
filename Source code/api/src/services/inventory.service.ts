@@ -8,10 +8,36 @@ import TraceEvent from '../models/TraceEvent';
 import env from '../config/env';
 import generateQR from '../utils/qrcode';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../utils/errors';
+import { sanitizeMediaItems } from '../utils/urlValidation';
+import { createProductWithUniqueBatchCode, sanitizeLiveCameras } from './product.service';
+import { notifyProductStatusChanged } from './notification.service';
 
 const EPSILON = 0.000001;
+const INVENTORY_NOTE_MAX_LENGTH = 1000;
+const PRODUCT_NAME_MAX_LENGTH = 200;
+const PRODUCT_UNIT_MAX_LENGTH = 30;
+const LOCATION_MAX_LENGTH = 500;
+const RECALL_REASON_MAX_LENGTH = 3000;
 
 const roundQuantity = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
+const normalizeUnit = (value?: string) => (value || 'kg').trim().toLowerCase();
+
+const normalizeOptionalText = (
+  value: unknown,
+  fieldLabel: string,
+  maxLength: number
+): string | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') {
+    throw new BadRequestError(`${fieldLabel} không hợp lệ`);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > maxLength) {
+    throw new BadRequestError(`${fieldLabel} không được vượt quá ${maxLength} ký tự`);
+  }
+  return trimmed;
+};
 
 const populateSupplyChainRecord = (query: any) =>
   query
@@ -20,6 +46,9 @@ const populateSupplyChainRecord = (query: any) =>
     .populate('created_by', 'first_name last_name');
 
 const assertPositiveQuantity = (value: unknown, field = 'Số lượng') => {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') {
+    throw new BadRequestError(`${field} phải lớn hơn 0`);
+  }
   const quantity = Number(value);
   if (!Number.isFinite(quantity) || quantity <= 0) {
     throw new BadRequestError(`${field} phải lớn hơn 0`);
@@ -35,11 +64,12 @@ const assertOutputWithinInput = (input: number, output: number, message: string)
 
 const buildLossMetadata = (input: number, output: number, reason?: string) => {
   const lossQuantity = roundQuantity(Math.max(input - output, 0));
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
   return {
     loss_quantity: lossQuantity,
     loss_rate: input > 0 ? roundQuantity(lossQuantity / input) : 0,
     loss_reason:
-      reason?.trim() ||
+      trimmedReason ||
       (lossQuantity > EPSILON ? 'Hao hụt khi phân loại, sơ chế hoặc đóng gói' : undefined),
   };
 };
@@ -105,11 +135,24 @@ const assignQRCode = async (product: any) => {
   const batchId = product._id.toString();
   const traceUrl = `${env.FRONTEND_URL || 'http://localhost:3000'}/trace/${batchId}`;
   product.qrcode = await generateQR(traceUrl);
-  await product.save();
+  await Product.updateOne({ _id: product._id }, { $set: { qrcode: product.qrcode } });
 };
 
-const buildChildProductPayload = (source: any, child: any, userId: string) => ({
-  name: child.name || `${source.name} - lô tách`,
+const assertMutableStatus = (product: any, actionLabel: string) => {
+  if (product.status === 'recalled') {
+    throw new BadRequestError(`Không thể ${actionLabel} đối với lô "${product.name}" đã bị thu hồi`);
+  }
+  if (product.status === 'completed') {
+    throw new BadRequestError(`Không thể ${actionLabel} đối với lô "${product.name}" đã hoàn tất`);
+  }
+  if (product.status === 'draft' && (actionLabel === 'tách lô' || actionLabel === 'gộp lô' || actionLabel === 'nhận gộp lô')) {
+    throw new BadRequestError(`Không thể ${actionLabel} đối với lô "${product.name}" đang ở trạng thái bản nháp. Hãy kích hoạt lô trước.`);
+  }
+};
+
+const buildChildProductPayload = (source: any, child: any, userId: string, batchCode: string) => ({
+  name: child.name || `${source.name} - lô tách`.slice(0, PRODUCT_NAME_MAX_LENGTH),
+  batch_code: batchCode,
   category: child.category || source.category,
   type: child.type || source.type,
   description: child.description || source.description,
@@ -123,7 +166,7 @@ const buildChildProductPayload = (source: any, child: any, userId: string) => ({
   unit: child.unit || source.unit || 'kg',
   parent_product: source._id,
   source_products: [source._id],
-  status: child.status || 'active',
+  status: 'active',
   created_by: userId,
 });
 
@@ -148,36 +191,87 @@ export const adjustInventory = async (
   role: string
 ) => {
   const product = await assertProductAccess(productId, userId, role);
+  assertMutableStatus(product, 'điều chỉnh tồn kho');
   const quantity = assertPositiveQuantity(data.quantity);
-  const current = product.current_quantity || 0;
   const isOut = data.type === 'OUT';
 
   if (!['IN', 'OUT'].includes(data.type)) {
     throw new BadRequestError('Loại điều chỉnh tồn kho phải là IN hoặc OUT');
   }
-  if (isOut && current + EPSILON < quantity) {
+  const note = normalizeOptionalText(data.note, 'Ghi chú điều chỉnh tồn kho', INVENTORY_NOTE_MAX_LENGTH);
+
+  const delta = isOut ? -quantity : quantity;
+  const filter: Record<string, unknown> = {
+    _id: product._id,
+    isDeleted: { $ne: true },
+    status: { $nin: ['recalled', 'completed'] },
+  };
+  if (isOut) {
+    filter.current_quantity = { $gte: quantity - EPSILON };
+  }
+
+  const beforeDoc = await Product.findOneAndUpdate(
+    filter,
+    [
+      {
+        $set: {
+          current_quantity: {
+            $round: [
+              { $max: [0, { $add: [{ $ifNull: ['$current_quantity', 0] }, delta] }] },
+              6,
+            ],
+          },
+          initial_quantity: {
+            $cond: [
+              { $gt: [{ $ifNull: ['$initial_quantity', 0] }, 0] },
+              '$initial_quantity',
+              {
+                $round: [
+                  {
+                    $max: [
+                      { $max: [0, { $ifNull: ['$current_quantity', 0] }] },
+                      { $max: [0, { $add: [{ $ifNull: ['$current_quantity', 0] }, delta] }] },
+                    ],
+                  },
+                  6,
+                ],
+              },
+            ],
+          },
+          updatedAt: '$$NOW',
+        },
+      },
+    ],
+    { new: false }
+  );
+
+  if (!beforeDoc) {
     throw new BadRequestError(
-      `Không đủ tồn kho. Tồn hiện tại: ${current} ${product.unit || 'kg'}, yêu cầu xuất: ${quantity} ${product.unit || 'kg'}`
+      `Không đủ tồn kho. Tồn hiện tại: ${product.current_quantity || 0} ${product.unit || 'kg'}, yêu cầu xuất: ${quantity} ${product.unit || 'kg'}`
     );
   }
 
-  const next = roundQuantity(isOut ? current - quantity : current + quantity);
-  product.current_quantity = next;
-  product.initial_quantity = product.initial_quantity || current;
-  await product.save();
+  const current = roundQuantity(Math.max(0, beforeDoc.current_quantity || 0));
+  const next = roundQuantity(Math.max(0, current + delta));
+  const nextInitial =
+    beforeDoc.initial_quantity && beforeDoc.initial_quantity > 0
+      ? beforeDoc.initial_quantity
+      : Math.max(current, next);
+  beforeDoc.current_quantity = next;
+  beforeDoc.initial_quantity = nextInitial;
 
   const transaction = await createTransaction({
-    product: product._id.toString(),
+    product: beforeDoc._id.toString(),
     type: isOut ? 'ADJUST_OUT' : 'ADJUST_IN',
     quantity,
-    unit: product.unit || 'kg',
+    unit: beforeDoc.unit || 'kg',
     balance_before: current,
     balance_after: next,
-    note: data.note,
+    note,
     created_by: userId,
   });
 
-  return { product, transaction };
+  return { product: beforeDoc, transaction };
 };
 
 export const splitProduct = async (
@@ -205,8 +299,9 @@ export const splitProduct = async (
   role: string
 ) => {
   const source = await assertProductAccess(sourceProductId, userId, role);
+  assertMutableStatus(source, 'tách lô');
   const splitQuantity = assertPositiveQuantity(data.quantity, 'Số lượng tách');
-  const children = data.children || [];
+  const children = Array.isArray(data.children) ? data.children : [];
 
   if (!children.length) {
     throw new BadRequestError('Vui lòng khai báo ít nhất một lô con');
@@ -229,31 +324,147 @@ export const splitProduct = async (
     childrenTotal,
     `Tổng số lượng lô con (${childrenTotal}) không được lớn hơn số lượng tách (${splitQuantity})`
   );
-  const loss = buildLossMetadata(splitQuantity, childrenTotal, data.loss_reason);
+  const note = normalizeOptionalText(data.note, 'Ghi chú tách lô', INVENTORY_NOTE_MAX_LENGTH);
+  const lossReason = normalizeOptionalText(data.loss_reason, 'Lý do hao hụt', INVENTORY_NOTE_MAX_LENGTH);
+  const loss = buildLossMetadata(splitQuantity, childrenTotal, lossReason);
 
   for (const child of normalizedChildren) {
     await assertFarmingAreaAccess(child.farming_area, userId, role);
+    if (child.name !== undefined) {
+      child.name = normalizeOptionalText(child.name, 'Tên lô con', PRODUCT_NAME_MAX_LENGTH);
+    }
+    if (child.category !== undefined) {
+      child.category = normalizeOptionalText(child.category, 'Danh mục lô con', 200);
+    }
+    if (child.description !== undefined) {
+      child.description = normalizeOptionalText(child.description, 'Mô tả lô con', 5000);
+    }
+    if (child.origin !== undefined) {
+      child.origin = normalizeOptionalText(child.origin, 'Nguồn gốc lô con', 300);
+    }
+    if (child.cultivation_time !== undefined) {
+      child.cultivation_time = normalizeOptionalText(child.cultivation_time, 'Thời gian canh tác lô con', 200);
+    }
+    if (child.unit !== undefined) {
+      child.unit = normalizeOptionalText(child.unit, 'Đơn vị lô con', PRODUCT_UNIT_MAX_LENGTH);
+    }
+    if (child.type && !['Plant', 'Animal'].includes(child.type)) {
+      throw new BadRequestError(`Loại sản phẩm lô con không hợp lệ: ${child.type}`);
+    }
+    if (child.images !== undefined) {
+      child.images = sanitizeMediaItems(child.images, 'Đường dẫn ảnh lô con không hợp lệ');
+    }
+    if (child.live_cameras !== undefined) {
+      child.live_cameras = sanitizeLiveCameras(child.live_cameras);
+    }
     const childUnit = child.unit || source.unit || 'kg';
-    if (childUnit !== (source.unit || 'kg')) {
+    if (normalizeUnit(childUnit) !== normalizeUnit(source.unit)) {
       throw new BadRequestError('Đơn vị của lô con phải giống đơn vị lô cha');
     }
   }
 
-  const before = source.current_quantity || 0;
-  source.current_quantity = roundQuantity(before - splitQuantity);
-  source.initial_quantity = source.initial_quantity || before;
-  if (source.current_quantity <= EPSILON) {
-    source.current_quantity = 0;
-    source.status = 'completed';
-  }
-  await source.save();
+  const beforeDoc = await Product.findOneAndUpdate(
+    {
+      _id: source._id,
+      isDeleted: { $ne: true },
+      status: { $nin: ['recalled', 'completed', 'draft'] },
+      current_quantity: { $gte: splitQuantity - EPSILON },
+    },
+    [
+      {
+        $set: {
+          initial_quantity: {
+            $cond: [
+              { $gt: [{ $ifNull: ['$initial_quantity', 0] }, 0] },
+              '$initial_quantity',
+              { $round: [{ $max: [0, { $ifNull: ['$current_quantity', 0] }] }, 6] },
+            ],
+          },
+          current_quantity: {
+            $let: {
+              vars: {
+                raw: {
+                  $round: [
+                    { $max: [0, { $subtract: [{ $ifNull: ['$current_quantity', 0] }, splitQuantity] }] },
+                    6,
+                  ],
+                },
+              },
+              in: { $cond: [{ $lte: ['$$raw', EPSILON] }, 0, '$$raw'] },
+            },
+          },
+        },
+      },
+      {
+        $set: {
+          status: {
+            $cond: [{ $lte: ['$current_quantity', EPSILON] }, 'completed', '$status'],
+          },
+          updatedAt: '$$NOW',
+        },
+      },
+    ],
+    { new: false }
+  );
 
-  const createdChildren = [];
-  for (const child of normalizedChildren) {
-    const product = await Product.create(buildChildProductPayload(source, child, userId));
-    await assignQRCode(product);
-    createdChildren.push(product);
+  if (!beforeDoc) {
+    throw new BadRequestError(
+      `Không đủ tồn để tách. Tồn hiện tại: ${source.current_quantity || 0} ${source.unit || 'kg'}`
+    );
   }
+
+  const previousStatus = beforeDoc.status;
+  const before = roundQuantity(Math.max(0, beforeDoc.current_quantity || 0));
+  const rawAfter = roundQuantity(Math.max(0, before - splitQuantity));
+  const after = rawAfter <= EPSILON ? 0 : rawAfter;
+  const markedCompleted = after === 0 && previousStatus !== 'completed';
+  const nextInitial =
+    beforeDoc.initial_quantity && beforeDoc.initial_quantity > 0
+      ? beforeDoc.initial_quantity
+      : before;
+  const nextStatus = after === 0 ? 'completed' : previousStatus;
+
+  const createdChildren: any[] = [];
+  try {
+    for (const child of normalizedChildren) {
+      const product = await createProductWithUniqueBatchCode(
+        child.name || beforeDoc.name,
+        child.category || beforeDoc.category,
+        (childBatchCode) => buildChildProductPayload(beforeDoc, child, userId, childBatchCode)
+      );
+      await assignQRCode(product);
+      createdChildren.push(product);
+    }
+  } catch (error) {
+    if (createdChildren.length) {
+      await Product.deleteMany({ _id: { $in: createdChildren.map((c) => c._id) } }).catch(() => undefined);
+    }
+    await Product.updateOne(
+      { _id: beforeDoc._id },
+      [
+        {
+          $set: {
+            current_quantity: {
+              $round: [{ $add: [{ $ifNull: ['$current_quantity', 0] }, splitQuantity] }, 6],
+            },
+            ...(markedCompleted
+              ? {
+                  status: {
+                    $cond: [{ $eq: ['$status', 'completed'] }, previousStatus, '$status'],
+                  },
+                }
+              : {}),
+            updatedAt: '$$NOW',
+          },
+        },
+      ]
+    ).catch(() => undefined);
+    throw error;
+  }
+
+  source.current_quantity = after;
+  source.initial_quantity = nextInitial;
+  source.status = nextStatus as any;
 
   const relatedIds = createdChildren.map((product) => product._id.toString());
   const sourceTransaction = await createTransaction({
@@ -264,7 +475,7 @@ export const splitProduct = async (
     balance_before: before,
     balance_after: source.current_quantity,
     related_products: relatedIds,
-    note: data.note,
+    note,
     metadata: { operation: 'SPLIT' },
     created_by: userId,
   });
@@ -279,7 +490,7 @@ export const splitProduct = async (
         balance_before: 0,
         balance_after: product.current_quantity,
         related_products: [source._id.toString()],
-        note: data.note,
+        note,
         metadata: { operation: 'SPLIT' },
         created_by: userId,
       })
@@ -291,7 +502,7 @@ export const splitProduct = async (
     related_products: createdChildren.map((product) => product._id),
     operation_type: 'SPLIT',
     title: 'Tách lô',
-    description: data.note || `Tách ${splitQuantity} ${source.unit || 'kg'} từ lô ${source.name}`,
+    description: note || `Tách ${splitQuantity} ${source.unit || 'kg'} từ lô ${source.name}`,
     status: 'COMPLETED',
     quantity: splitQuantity,
     unit: source.unit || 'kg',
@@ -323,7 +534,7 @@ export const splitProduct = async (
     createTimelineEvent({
       product: source,
       description:
-        data.note || `Tách ${splitQuantity} ${source.unit || 'kg'} từ lô ${source.name}`,
+        note || `Tách ${splitQuantity} ${source.unit || 'kg'} từ lô ${source.name}`,
       details: {
         operation: 'SPLIT_OUT',
         quantity: splitQuantity,
@@ -339,7 +550,7 @@ export const splitProduct = async (
       createTimelineEvent({
         product,
         description:
-          data.note ||
+          note ||
           `Lô được tách từ ${source.name}: ${product.current_quantity} ${product.unit || source.unit || 'kg'}`,
         details: {
           operation: 'SPLIT_IN',
@@ -390,11 +601,15 @@ export const mergeProducts = async (
   userId: string,
   role: string
 ) => {
-  const sources = data.sources || [];
+  const sources = Array.isArray(data.sources) ? data.sources : [];
   const mergeIntoExisting = Boolean(data.target?.product);
 
   if (sources.length < (mergeIntoExisting ? 1 : 2)) {
-    throw new BadRequestError('Gộp lô cần ít nhất 2 lô nguồn');
+    throw new BadRequestError(
+      mergeIntoExisting
+        ? 'Vui lòng chọn ít nhất 1 lô nguồn để gộp vào lô đích'
+        : 'Gộp lô cần ít nhất 2 lô nguồn'
+    );
   }
   const uniqueSourceIds = new Set(sources.map((source) => source.product));
   if (uniqueSourceIds.size !== sources.length) {
@@ -404,6 +619,9 @@ export const mergeProducts = async (
   const existingTarget = mergeIntoExisting
     ? await assertProductAccess(data.target!.product!, userId, role)
     : null;
+  if (existingTarget) {
+    assertMutableStatus(existingTarget, 'nhận gộp lô');
+  }
   if (existingTarget && uniqueSourceIds.has(existingTarget._id.toString())) {
     throw new BadRequestError('Lô nhận gộp không được đồng thời là lô nguồn bị trừ tồn');
   }
@@ -411,15 +629,30 @@ export const mergeProducts = async (
   const sourceProducts: any[] = [];
   for (const source of sources) {
     const product = await assertProductAccess(source.product, userId, role);
+    assertMutableStatus(product, 'gộp lô');
     sourceProducts.push(product);
   }
 
-  const unit = data.target?.unit || existingTarget?.unit || sourceProducts[0].unit || 'kg';
-  if (existingTarget && (existingTarget.unit || 'kg') !== unit) {
+  const targetUnitOverride = normalizeOptionalText(data.target?.unit, 'Đơn vị lô sau gộp', PRODUCT_UNIT_MAX_LENGTH);
+  const targetName = normalizeOptionalText(data.target?.name, 'Tên lô sau gộp', PRODUCT_NAME_MAX_LENGTH);
+  const targetCategory = normalizeOptionalText(data.target?.category, 'Danh mục lô sau gộp', 200);
+  const targetDescription = normalizeOptionalText(data.target?.description, 'Mô tả lô sau gộp', 5000);
+  const targetOrigin = normalizeOptionalText(data.target?.origin, 'Nguồn gốc lô sau gộp', 300);
+  const targetCultivationTime = normalizeOptionalText(
+    data.target?.cultivation_time,
+    'Thời gian canh tác lô sau gộp',
+    200
+  );
+  const note = normalizeOptionalText(data.note, 'Ghi chú gộp lô', INVENTORY_NOTE_MAX_LENGTH);
+  const lossReason = normalizeOptionalText(data.loss_reason, 'Lý do hao hụt', INVENTORY_NOTE_MAX_LENGTH);
+
+  const unit = (targetUnitOverride || existingTarget?.unit || sourceProducts[0].unit || 'kg').trim();
+  const normalizedTargetUnit = normalizeUnit(unit);
+  if (existingTarget && normalizeUnit(existingTarget.unit) !== normalizedTargetUnit) {
     throw new BadRequestError('Lô nhận gộp phải cùng đơn vị tính với lô nguồn');
   }
   for (const product of sourceProducts) {
-    if ((product.unit || 'kg') !== unit) {
+    if (normalizeUnit(product.unit) !== normalizedTargetUnit) {
       throw new BadRequestError('Các lô gộp phải cùng đơn vị tính');
     }
   }
@@ -428,7 +661,7 @@ export const mergeProducts = async (
     const available = sourceProducts[index].current_quantity || 0;
     const quantity =
       source.quantity === undefined
-        ? available
+        ? assertPositiveQuantity(available, `Số lượng tồn lô nguồn #${index + 1}`)
         : assertPositiveQuantity(source.quantity, `Số lượng lô nguồn #${index + 1}`);
     if (available + EPSILON < quantity) {
       throw new BadRequestError(
@@ -448,68 +681,251 @@ export const mergeProducts = async (
     targetQuantity,
     `Số lượng lô sau gộp (${targetQuantity}) không được lớn hơn tổng số lượng lô nguồn (${totalInput})`
   );
-  const loss = buildLossMetadata(totalInput, targetQuantity, data.loss_reason);
+  const loss = buildLossMetadata(totalInput, targetQuantity, lossReason);
 
   const first = sourceProducts[0];
+  if (data.target?.type && !['Plant', 'Animal'].includes(data.target.type)) {
+    throw new BadRequestError(`Loại sản phẩm lô sau gộp không hợp lệ: ${data.target.type}`);
+  }
+  const sanitizedTargetImages =
+    data.target?.images !== undefined
+      ? sanitizeMediaItems(data.target.images, 'Đường dẫn ảnh lô sau gộp không hợp lệ')
+      : undefined;
+  const sanitizedTargetCameras =
+    data.target?.live_cameras !== undefined
+      ? sanitizeLiveCameras(data.target.live_cameras)
+      : [];
   await assertFarmingAreaAccess(data.target?.farming_area, userId, role);
-  const targetBefore = existingTarget?.current_quantity || 0;
-  const targetProduct =
-    existingTarget ||
-    (await Product.create({
-      name: data.target?.name || `${first.name} - lô gộp`,
-      category: data.target?.category || first.category,
-      type: data.target?.type || first.type,
-      description: data.target?.description || first.description,
-      origin: data.target?.origin || first.origin,
-      cultivation_time: data.target?.cultivation_time || first.cultivation_time,
-      images: data.target?.images || first.images || [],
-      live_cameras: data.target?.live_cameras || [],
-      farming_area: data.target?.farming_area || first.farming_area,
-      initial_quantity: targetQuantity,
-      current_quantity: targetQuantity,
-      unit,
-      source_products: sourceProducts.map((product) => product._id),
-      status: data.target?.status || 'active',
-      created_by: userId,
-    }));
 
-  if (existingTarget) {
-    if (data.target?.name?.trim()) targetProduct.name = data.target.name.trim();
-    targetProduct.current_quantity = roundQuantity(targetBefore + targetQuantity);
-    targetProduct.initial_quantity = targetProduct.initial_quantity || targetBefore;
-    targetProduct.source_products = Array.from(
-      new Set([
-        ...(targetProduct.source_products || []).map((id: any) => id.toString()),
-        ...sourceProducts.map((product) => product._id.toString()),
-      ])
-    ) as any;
-    await targetProduct.save();
-  } else {
-    await assignQRCode(targetProduct);
+  const debitedSnapshots: Array<{
+    product: any;
+    index: number;
+    quantity: number;
+    before: number;
+    previousStatus: string;
+    after: number;
+    markedCompleted: boolean;
+  }> = [];
+
+  const rollbackDebitedSources = async () => {
+    await Promise.all(
+      debitedSnapshots.map((snap) =>
+        Product.updateOne(
+          { _id: snap.product._id },
+          [
+            {
+              $set: {
+                current_quantity: {
+                  $round: [{ $add: [{ $ifNull: ['$current_quantity', 0] }, snap.quantity] }, 6],
+                },
+                ...(snap.markedCompleted
+                  ? {
+                      status: {
+                        $cond: [{ $eq: ['$status', 'completed'] }, snap.previousStatus, '$status'],
+                      },
+                    }
+                  : {}),
+                updatedAt: '$$NOW',
+              },
+            },
+          ]
+        ).catch(() => undefined)
+      )
+    );
+  };
+
+  try {
+    for (let index = 0; index < sourceProducts.length; index++) {
+      const product = sourceProducts[index];
+      const quantity = quantities[index];
+      const beforeDoc = await Product.findOneAndUpdate(
+        {
+          _id: product._id,
+          isDeleted: { $ne: true },
+          status: { $nin: ['recalled', 'completed', 'draft'] },
+          current_quantity: { $gte: quantity - EPSILON },
+        },
+        [
+          {
+            $set: {
+              initial_quantity: {
+                $cond: [
+                  { $gt: [{ $ifNull: ['$initial_quantity', 0] }, 0] },
+                  '$initial_quantity',
+                  { $round: [{ $max: [0, { $ifNull: ['$current_quantity', 0] }] }, 6] },
+                ],
+              },
+              current_quantity: {
+                $let: {
+                  vars: {
+                    raw: {
+                      $round: [
+                        { $max: [0, { $subtract: [{ $ifNull: ['$current_quantity', 0] }, quantity] }] },
+                        6,
+                      ],
+                    },
+                  },
+                  in: { $cond: [{ $lte: ['$$raw', EPSILON] }, 0, '$$raw'] },
+                },
+              },
+            },
+          },
+          {
+            $set: {
+              status: {
+                $cond: [{ $lte: ['$current_quantity', EPSILON] }, 'completed', '$status'],
+              },
+              updatedAt: '$$NOW',
+            },
+          },
+        ],
+        { new: false }
+      );
+      if (!beforeDoc) {
+        throw new BadRequestError(
+          `Lô ${product.name} không đủ tồn hoặc không thể gộp. Tồn hiện tại: ${product.current_quantity || 0} ${unit}`
+        );
+      }
+      const previousStatus = beforeDoc.status;
+      const before = roundQuantity(Math.max(0, beforeDoc.current_quantity || 0));
+      const rawAfter = roundQuantity(Math.max(0, before - quantity));
+      const after = rawAfter <= EPSILON ? 0 : rawAfter;
+      const markedCompleted = after === 0 && previousStatus !== 'completed';
+      product.current_quantity = after;
+      product.status = after === 0 ? 'completed' : previousStatus;
+      debitedSnapshots.push({
+        product,
+        index,
+        quantity,
+        before,
+        previousStatus,
+        after,
+        markedCompleted,
+      });
+    }
+  } catch (error) {
+    await rollbackDebitedSources();
+    throw error;
+  }
+
+  let targetBefore = existingTarget?.current_quantity || 0;
+  let targetProduct: any;
+  let createdNewTarget = false;
+  try {
+    if (existingTarget) {
+      const sourceIds = sourceProducts.map((product) => product._id);
+      const beforeTarget = await Product.findOneAndUpdate(
+        {
+          _id: existingTarget._id,
+          isDeleted: { $ne: true },
+          status: { $nin: ['recalled', 'completed', 'draft'] },
+        },
+        [
+          {
+            $set: {
+              initial_quantity: {
+                $cond: [
+                  { $gt: [{ $ifNull: ['$initial_quantity', 0] }, 0] },
+                  '$initial_quantity',
+                  {
+                    $round: [
+                      {
+                        $max: [
+                          { $max: [0, { $ifNull: ['$current_quantity', 0] }] },
+                          { $add: [{ $max: [0, { $ifNull: ['$current_quantity', 0] }] }, targetQuantity] },
+                        ],
+                      },
+                      6,
+                    ],
+                  },
+                ],
+              },
+              current_quantity: {
+                $round: [
+                  { $add: [{ $max: [0, { $ifNull: ['$current_quantity', 0] }] }, targetQuantity] },
+                  6,
+                ],
+              },
+              source_products: {
+                $setUnion: [
+                  { $ifNull: ['$source_products', []] },
+                  sourceIds,
+                ],
+              },
+              ...(targetName ? { name: targetName } : {}),
+              updatedAt: '$$NOW',
+            },
+          },
+        ],
+        { new: false }
+      );
+      if (!beforeTarget) {
+        throw new BadRequestError(`Lô nhận gộp "${existingTarget.name}" không còn ở trạng thái hợp lệ`);
+      }
+      targetBefore = roundQuantity(Math.max(0, beforeTarget.current_quantity || 0));
+      const targetAfter = roundQuantity(Math.max(0, targetBefore + targetQuantity));
+      beforeTarget.current_quantity = targetAfter;
+      beforeTarget.initial_quantity =
+        beforeTarget.initial_quantity && beforeTarget.initial_quantity > 0
+          ? beforeTarget.initial_quantity
+          : Math.max(targetBefore, targetAfter);
+      if (targetName) beforeTarget.name = targetName;
+      beforeTarget.source_products = Array.from(
+        new Set([
+          ...(beforeTarget.source_products || []).map((id: any) => id.toString()),
+          ...sourceProducts.map((product) => product._id.toString()),
+        ])
+      ) as any;
+      targetProduct = beforeTarget;
+    } else {
+      targetProduct = await createProductWithUniqueBatchCode(
+        targetName || first.name,
+        targetCategory || first.category,
+        (targetBatchCode) => ({
+          name: targetName || `${first.name} - lô gộp`.slice(0, PRODUCT_NAME_MAX_LENGTH),
+          batch_code: targetBatchCode,
+          category: targetCategory || first.category,
+          type: data.target?.type || first.type,
+          description: targetDescription || first.description,
+          origin: targetOrigin || first.origin,
+          cultivation_time: targetCultivationTime || first.cultivation_time,
+          images: sanitizedTargetImages ?? first.images ?? [],
+          live_cameras: sanitizedTargetCameras,
+          farming_area: data.target?.farming_area || first.farming_area,
+          initial_quantity: targetQuantity,
+          current_quantity: targetQuantity,
+          unit,
+          source_products: sourceProducts.map((product) => product._id),
+          status: 'active',
+          created_by: userId,
+        })
+      );
+      createdNewTarget = true;
+      await assignQRCode(targetProduct);
+    }
+  } catch (error) {
+    if (createdNewTarget && targetProduct?._id) {
+      await Product.deleteOne({ _id: targetProduct._id }).catch(() => undefined);
+    }
+    await rollbackDebitedSources();
+    throw error;
   }
 
   await Promise.all(
-    sourceProducts.map(async (product, index) => {
-      const before = product.current_quantity || 0;
-      product.current_quantity = roundQuantity(before - quantities[index]);
-      if (product.current_quantity <= EPSILON) {
-        product.current_quantity = 0;
-        product.status = 'completed';
-      }
-      await product.save();
-      return createTransaction({
-        product: product._id.toString(),
+    debitedSnapshots.map((snap) =>
+      createTransaction({
+        product: snap.product._id.toString(),
         type: 'MERGE_OUT',
-        quantity: quantities[index],
+        quantity: quantities[snap.index],
         unit,
-        balance_before: before,
-        balance_after: product.current_quantity,
+        balance_before: snap.before,
+        balance_after: snap.after,
         related_products: [targetProduct._id.toString()],
-        note: data.note,
+        note,
         metadata: { operation: 'MERGE' },
         created_by: userId,
-      });
-    })
+      })
+    )
   );
 
   const targetTransaction = await createTransaction({
@@ -520,7 +936,7 @@ export const mergeProducts = async (
     balance_before: targetBefore,
     balance_after: existingTarget ? targetProduct.current_quantity : targetQuantity,
     related_products: sourceProducts.map((product) => product._id.toString()),
-    note: data.note,
+    note,
     metadata: { operation: 'MERGE' },
     created_by: userId,
   });
@@ -530,7 +946,7 @@ export const mergeProducts = async (
     related_products: sourceProducts.map((product) => product._id),
     operation_type: 'MERGE',
     title: 'Gộp lô',
-    description: data.note || `Gộp ${sources.length} lô vào ${targetProduct.name}`,
+    description: note || `Gộp ${sources.length} lô vào ${targetProduct.name}`,
     status: 'COMPLETED',
     quantity: targetQuantity,
     unit,
@@ -563,7 +979,7 @@ export const mergeProducts = async (
   await Promise.all([
     createTimelineEvent({
       product: targetProduct,
-      description: data.note || `Gộp ${sources.length} lô vào ${targetProduct.name}`,
+      description: note || `Gộp ${sources.length} lô vào ${targetProduct.name}`,
       details: {
         operation: 'MERGE_IN',
         quantity: targetQuantity,
@@ -582,7 +998,7 @@ export const mergeProducts = async (
       createTimelineEvent({
         product,
         description:
-          data.note ||
+          note ||
           `Gộp ${quantities[index]} ${unit} từ ${product.name} vào ${targetProduct.name}`,
         details: {
           operation: 'MERGE_OUT',
@@ -625,37 +1041,136 @@ export const recallProduct = async (
   role: string
 ) => {
   const product = await assertProductAccess(productId, userId, role);
-  const reason = data.reason?.trim();
-  if (!reason) {
-    throw new BadRequestError('Vui lòng nhập lý do thu hồi');
+  if (product.status === 'recalled') {
+    throw new BadRequestError('Lô hàng này đã ở trạng thái thu hồi');
+  }
+  const reason = typeof data?.reason === 'string' ? data.reason.trim() : '';
+  if (!reason || reason.length < 5) {
+    throw new BadRequestError('Vui lòng nhập lý do thu hồi rõ ràng (tối thiểu 5 ký tự)');
+  }
+  if (reason.length > RECALL_REASON_MAX_LENGTH) {
+    throw new BadRequestError(`Lý do thu hồi không được vượt quá ${RECALL_REASON_MAX_LENGTH} ký tự`);
+  }
+
+  const note =
+    normalizeOptionalText(data?.note, 'Ghi chú thu hồi', INVENTORY_NOTE_MAX_LENGTH) || '';
+  const location = normalizeOptionalText(data?.location, 'Địa điểm thu hồi', LOCATION_MAX_LENGTH);
+
+  const recallStatus = data?.status === undefined ? 'IN_PROGRESS' : data.status;
+  if (recallStatus !== 'IN_PROGRESS' && recallStatus !== 'COMPLETED') {
+    throw new BadRequestError('Trạng thái thu hồi chỉ chấp nhận IN_PROGRESS hoặc COMPLETED');
+  }
+
+  let occurredAt = new Date();
+  if (data.occurred_at !== undefined && data.occurred_at !== null && data.occurred_at !== '') {
+    if (typeof data.occurred_at !== 'string' && !(data.occurred_at instanceof Date)) {
+      throw new BadRequestError('Thời điểm thu hồi không hợp lệ');
+    }
+    const parsedDate =
+      data.occurred_at instanceof Date ? new Date(data.occurred_at.getTime()) : new Date(data.occurred_at);
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw new BadRequestError('Thời điểm thu hồi không hợp lệ');
+    }
+    occurredAt = parsedDate;
   }
 
   const before = product.current_quantity || 0;
-  const quantity =
-    data.quantity === undefined ? before : assertPositiveQuantity(data.quantity, 'Số lượng thu hồi');
-  if (before + EPSILON < quantity) {
-    throw new BadRequestError(
-      `Không đủ tồn để thu hồi. Tồn hiện tại: ${before} ${product.unit || 'kg'}`
-    );
+  const recallAll =
+    data.quantity === undefined || data.quantity === null || (data.quantity as unknown) === '';
+  let requestedQuantity = 0;
+  if (!recallAll) {
+    if (typeof data.quantity === 'boolean') {
+      throw new BadRequestError('Số lượng thu hồi không hợp lệ');
+    }
+    const parsedQty = Number(data.quantity);
+    if (!Number.isFinite(parsedQty) || parsedQty < 0) {
+      throw new BadRequestError('Số lượng thu hồi không được âm');
+    }
+    requestedQuantity = roundQuantity(parsedQty);
+    if (before + EPSILON < requestedQuantity) {
+      throw new BadRequestError(
+        `Không đủ tồn để thu hồi. Tồn hiện tại: ${before} ${product.unit || 'kg'}`
+      );
+    }
   }
 
-  const after = roundQuantity(before - quantity);
+  const recallFilter: Record<string, unknown> = {
+    _id: product._id,
+    isDeleted: { $ne: true },
+    status: { $ne: 'recalled' },
+  };
+  if (!recallAll && requestedQuantity > 0) {
+    recallFilter.current_quantity = { $gte: requestedQuantity - EPSILON };
+  }
+
+  const beforeRecallDoc = await Product.findOneAndUpdate(
+    recallFilter,
+    [
+      {
+        $set: {
+          status: 'recalled',
+          current_quantity: recallAll
+            ? 0
+            : {
+                $round: [
+                  { $max: [0, { $subtract: [{ $ifNull: ['$current_quantity', 0] }, requestedQuantity] }] },
+                  6,
+                ],
+              },
+          updatedAt: '$$NOW',
+        },
+      },
+    ],
+    { new: false }
+  );
+
+  if (!beforeRecallDoc) {
+    throw new BadRequestError('Lô hàng đã bị thu hồi hoặc tồn kho vừa thay đổi');
+  }
+
+  const previousStatus = beforeRecallDoc.status;
+  const actualBefore = roundQuantity(Math.max(0, beforeRecallDoc.current_quantity || 0));
+  const quantity = recallAll ? actualBefore : requestedQuantity;
+  const after = recallAll ? 0 : roundQuantity(Math.max(0, actualBefore - quantity));
   product.current_quantity = after;
   product.status = 'recalled';
-  await product.save();
+
+  await createTimelineEvent({
+    product,
+    description: `Thu hồi lô hàng (${quantity} ${product.unit || 'kg'}): ${reason}`,
+    details: {
+      oldStatus: previousStatus,
+      newStatus: 'recalled',
+      reason,
+      note,
+      recalledQuantity: quantity,
+      unit: product.unit || 'kg',
+    },
+    recorded_by: userId,
+  });
+
+  notifyProductStatusChanged(
+    product.created_by.toString(),
+    product.name,
+    previousStatus,
+    'recalled',
+    product._id.toString()
+  ).catch((err) => {
+    console.error('Failed to send recall notification:', err.message);
+  });
 
   const transaction = await createTransaction({
     product: product._id.toString(),
     type: 'RECALL_OUT',
     quantity,
     unit: product.unit || 'kg',
-    balance_before: before,
+    balance_before: actualBefore,
     balance_after: after,
-    note: data.note || reason,
+    note: note || reason.slice(0, INVENTORY_NOTE_MAX_LENGTH),
     metadata: {
       operation: 'RECALL',
       recall_reason: reason,
-      location: data.location,
+      location,
     },
     created_by: userId,
   });
@@ -665,23 +1180,23 @@ export const recallProduct = async (
     related_products: [],
     operation_type: 'RECALL',
     title: 'Thu hồi lô',
-    description: data.note || reason,
-    status: data.status || 'IN_PROGRESS',
+    description: note || reason,
+    status: recallStatus,
     quantity,
     unit: product.unit || 'kg',
-    occurred_at: data.occurred_at || new Date(),
-    location: data.location,
+    occurred_at: occurredAt,
+    location,
     recall_reason: reason,
     metadata: {
       balance_check: {
-        input: before,
+        input: actualBefore,
         output: after,
         recalled: quantity,
-        balanced: roundQuantity(after + quantity) === roundQuantity(before),
+        balanced: roundQuantity(after + quantity) === roundQuantity(actualBefore),
       },
       product: {
         product: product._id,
-        balance_before: before,
+        balance_before: actualBefore,
         balance_after: after,
         status: product.status,
       },
@@ -697,10 +1212,10 @@ export const recallProduct = async (
     transaction,
     supplyChainRecord: populatedSupplyChainRecord,
     balance: {
-      input: before,
+      input: actualBefore,
       output: after,
       recalled: quantity,
-      balanced: roundQuantity(after + quantity) === roundQuantity(before),
+      balanced: roundQuantity(after + quantity) === roundQuantity(actualBefore),
     },
   };
 };

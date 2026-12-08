@@ -12,7 +12,8 @@ export const getDecodedTransaction = async (req: Request, res: Response) => {
 
 export const getBatchSnapshot = async (req: Request, res: Response) => {
   const batch = await blockchainService.getBatchBlockchainSnapshot(
-    req.params.batchId
+    req.params.batchId,
+    req.user?.role
   );
 
   res.status(StatusCodes.OK).json({ batch });
@@ -20,7 +21,8 @@ export const getBatchSnapshot = async (req: Request, res: Response) => {
 
 export const getBatchTransactions = async (req: Request, res: Response) => {
   const transactions = await blockchainService.getIndexedTransactionsForBatch(
-    req.params.batchId
+    req.params.batchId,
+    req.user?.role
   );
 
   res.status(StatusCodes.OK).json({

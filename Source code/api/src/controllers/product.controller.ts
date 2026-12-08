@@ -2,8 +2,8 @@ import { Request, Response } from 'express';
 import { StatusCodes } from 'http-status-codes';
 import * as productService from '../services/product.service';
 
-export const getAllProducts = async (_req: Request, res: Response) => {
-  const products = await productService.getAllProducts();
+export const getAllProducts = async (req: Request, res: Response) => {
+  const products = await productService.getAllProducts(req.user?.role);
   res.status(StatusCodes.OK).json({ products, count: products.length });
 };
 
@@ -16,7 +16,7 @@ export const getMyProducts = async (req: Request, res: Response) => {
 };
 
 export const getProduct = async (req: Request, res: Response) => {
-  const product = await productService.getProductById(req.params.id);
+  const product = await productService.getProductById(req.params.id, req.user?.role);
   res.status(StatusCodes.OK).json({ product });
 };
 

@@ -1,11 +1,10 @@
 import PDFDocument from 'pdfkit';
 import ExcelJS from 'exceljs';
 import QRCode from 'qrcode';
-import { Readable } from 'stream';
 import path from 'path';
 import Product from '../models/Product';
 import TraceEvent from '../models/TraceEvent';
-import { NotFoundError } from '../utils/errors';
+import { BadRequestError, NotFoundError } from '../utils/errors';
 import env from '../config/env';
 
 interface ProductFilter {
@@ -58,6 +57,18 @@ const getBlockchainStatus = (event: any): string => {
   }
 };
 
+const sanitizeExcelCell = (value: string | undefined | null): string => {
+  const str = String(value ?? '');
+  return /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+};
+
+const PRODUCT_STATUS_LABELS: Record<string, string> = {
+  draft: 'Bản nháp',
+  active: 'Đang theo dõi',
+  completed: 'Hoàn tất',
+  recalled: 'Đã thu hồi',
+};
+
 const getEventTypeName = (eventType: string): string => {
   const typeNames: Record<string, string> = {
     SEEDING: 'Gieo hạt',
@@ -67,14 +78,118 @@ const getEventTypeName = (eventType: string): string => {
     HARVESTING: 'Thu hoạch',
     PACKAGING: 'Đóng gói',
     SHIPPING: 'Vận chuyển',
+    STATUS_UPDATE: 'Cập nhật trạng thái',
   };
   return typeNames[eventType] || eventType;
 };
 
-export const exportProductToPDF = async (productId: string): Promise<Buffer> => {
-  const product = await Product.findOne({ _id: productId, isDeleted: { $ne: true } })
+interface ExportActor {
+  userId?: string;
+  role?: string;
+}
+
+const buildExportProductQuery = (productId: string, actor?: ExportActor): Record<string, unknown> => {
+  const query: Record<string, unknown> = { _id: productId, isDeleted: { $ne: true } };
+  if (!actor?.role || actor.role === 'consumer') {
+    query.status = { $ne: 'draft' };
+  } else if (actor.role === 'farmer' && actor.userId) {
+    query.$or = [{ status: { $ne: 'draft' } }, { created_by: actor.userId }];
+  }
+  return query;
+};
+
+const TIMELINE_DETAIL_LABELS: Record<string, string> = {
+  operator: 'Người thực hiện',
+  material: 'Vật tư / giống',
+  dosage: 'Liều lượng',
+  oldStatus: 'Trạng thái cũ',
+  newStatus: 'Trạng thái mới',
+  previousStatus: 'Trạng thái cũ',
+  fromStatus: 'Trạng thái cũ',
+  toStatus: 'Trạng thái mới',
+  reason: 'Lý do',
+  note: 'Ghi chú',
+  quantity: 'Số lượng',
+  unit: 'Đơn vị',
+  recalledQuantity: 'SL thu hồi',
+  balance_before: 'Tồn trước',
+  balance_after: 'Tồn sau',
+  operation: 'Nghiệp vụ',
+  seedVariety: 'Giống',
+  fertilizer: 'Phân bón',
+  treatment: 'Xử lý',
+  vehicle: 'Phương tiện',
+  driver: 'Tài xế',
+  destination: 'Điểm đến',
+};
+
+const OPERATION_LABELS: Record<string, string> = {
+  SPLIT_OUT: 'Tách lô (xuất)',
+  SPLIT_IN: 'Tách lô (nhận)',
+  MERGE_OUT: 'Gộp lô (xuất)',
+  MERGE_IN: 'Gộp lô (nhận)',
+  RECALL: 'Thu hồi lô',
+  INITIAL: 'Khởi tạo tồn kho',
+  ADJUSTMENT: 'Điều chỉnh tồn kho',
+  LOSS: 'Hao hụt',
+};
+
+const HIDDEN_TIMELINE_KEYS = new Set([
+  'seed_key',
+  'seedKey',
+  'source',
+  'children',
+  'sources',
+  'source_product',
+  'target_product',
+  'source_product_ids',
+  'target_product_ids',
+  'related_products',
+  'loss',
+  'completed',
+  '__v',
+  'batchId',
+  'product',
+  'recorded_by',
+  'onChainBatchId',
+]);
+
+const isMongoObjectId = (value: unknown): boolean =>
+  typeof value === 'string' && /^[a-fA-F0-9]{24}$/.test(value.trim());
+
+const isHiddenTimelineValue = (value: unknown): boolean => {
+  if (value === null || value === undefined || value === '') return true;
+  if (isMongoObjectId(value)) return true;
+  if (Array.isArray(value)) {
+    const cleaned = value.filter((item) => !isMongoObjectId(item) && item !== null && item !== undefined && item !== '');
+    return cleaned.length === 0;
+  }
+  if (typeof value === 'object') return true;
+  return false;
+};
+
+const STATUS_DETAIL_KEYS = new Set(['oldStatus', 'newStatus', 'previousStatus', 'fromStatus', 'toStatus']);
+
+const formatTimelineDetail = (key: string, value: unknown): string => {
+  const label = TIMELINE_DETAIL_LABELS[key] || key;
+  if (STATUS_DETAIL_KEYS.has(key) && typeof value === 'string') {
+    return `${label}: ${PRODUCT_STATUS_LABELS[value] || value}`;
+  }
+  if (key === 'operation' && typeof value === 'string') {
+    return `${label}: ${OPERATION_LABELS[value] || value}`;
+  }
+  if (typeof value === 'boolean') return `${label}: ${value ? 'Có' : 'Không'}`;
+  if (Array.isArray(value)) {
+    const cleaned = value.filter((item) => !isMongoObjectId(item) && item !== null && item !== undefined && item !== '');
+    return `${label}: ${cleaned.map(String).join(', ')}`;
+  }
+  return `${label}: ${String(value)}`;
+};
+
+export const exportProductToPDF = async (productId: string, actor?: ExportActor): Promise<Buffer> => {
+  const product = await Product.findOne(buildExportProductQuery(productId, actor))
     .populate('created_by', 'first_name last_name email')
-    .populate('farming_area', 'name location');
+    .populate('farming_area', 'name address');
 
   if (!product) {
     throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
@@ -84,9 +199,13 @@ export const exportProductToPDF = async (productId: string): Promise<Buffer> => 
     .populate('recorded_by', 'first_name last_name')
     .sort({ createdAt: 1 });
 
-  const traceUrl = `${env.FRONTEND_URL}/trace/${productId}`;
-  const qrCodeDataUrl = await QRCode.toDataURL(traceUrl, { width: 150, margin: 1 });
-  const qrCodeBuffer = Buffer.from(qrCodeDataUrl.split(',')[1], 'base64');
+  const isDraft = product.status === 'draft';
+  let qrCodeBuffer: Buffer | null = null;
+  if (!isDraft) {
+    const traceUrl = `${env.FRONTEND_URL}/trace/${product.batch_code || productId}`;
+    const qrCodeDataUrl = await QRCode.toDataURL(traceUrl, { width: 150, margin: 1 });
+    qrCodeBuffer = Buffer.from(qrCodeDataUrl.split(',')[1], 'base64');
+  }
 
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'A4', margin: 50, bufferPages: true });
@@ -103,21 +222,38 @@ export const exportProductToPDF = async (productId: string): Promise<Buffer> => 
     doc.fontSize(10).font(FONT_REGULAR).text(`Ngày tạo: ${formatDate(new Date())}`, { align: 'center' });
     doc.moveDown(2);
 
-    // QR Code
-    doc.image(qrCodeBuffer, doc.page.width - 150 - 50, 100, { width: 100 });
-    doc.fontSize(8).text('Quét để xem chi tiết', doc.page.width - 150 - 50, 205, { width: 100, align: 'center' });
+    // QR Code (skip broken public QR for draft batches)
+    const qrX = doc.page.width - 150 - 50;
+    if (qrCodeBuffer) {
+      doc.image(qrCodeBuffer, qrX, 100, { width: 100 });
+      doc.fontSize(8).text('Quét để xem chi tiết', qrX, 205, { width: 100, align: 'center' });
+    } else {
+      doc.rect(qrX, 105, 110, 95).stroke('#94A3B8');
+      doc.fontSize(8.5).font(FONT_BOLD).fillColor('#475569').text('BẢN NHÁP NỘI BỘ', qrX + 6, 124, { width: 98, align: 'center' });
+      doc.fontSize(7.5).font(FONT_REGULAR).fillColor('#64748B').text(
+        'QR công khai sẽ khả dụng sau khi kích hoạt lô.',
+        qrX + 6,
+        145,
+        { width: 98, align: 'center' }
+      );
+      doc.fillColor('black');
+    }
 
     // Product Information Section
     doc.fontSize(16).font(FONT_BOLD).text('THÔNG TIN SẢN PHẨM', 50, 150);
     doc.moveTo(50, 170).lineTo(350, 170).stroke();
     doc.moveDown(0.5);
 
+    const farmingArea = product.farming_area as any;
     const productInfo = [
       ['Tên sản phẩm:', product.name],
+      ['Mã lô:', product.batch_code || productId],
       ['Danh mục:', product.category],
-      ['Loại:', product.type === 'Plant' ? 'Thực vật' : 'Động vật'],
+      ['Loại:', product.type === 'Plant' ? 'Cây trồng' : 'Vật nuôi'],
+      ['Vùng trồng:', farmingArea?.name || product.origin || 'Việt Nam'],
       ['Nguồn gốc:', product.origin || 'Việt Nam'],
-      ['Trạng thái:', product.status === 'active' ? 'Đang hoạt động' : product.status === 'completed' ? 'Hoàn thành' : 'Nháp'],
+      ['Trạng thái:', PRODUCT_STATUS_LABELS[product.status] || product.status],
+      ['Tồn hiện tại:', `${product.current_quantity ?? 0} / ${product.initial_quantity ?? 0} ${product.unit || 'kg'}`],
       ['Mã sản phẩm:', productId],
     ];
 
@@ -133,31 +269,39 @@ export const exportProductToPDF = async (productId: string): Promise<Buffer> => 
     let yPos = 185;
     productInfo.forEach(([label, value]) => {
       const isProductId = label === 'Mã sản phẩm:';
-      doc.fontSize(10.5).font(FONT_BOLD).text(label, 50, yPos, {
-        width: 140,
-        lineBreak: false,
+      const valueWidth = yPos < 225 ? 215 : 335;
+      doc.fontSize(10).font(FONT_BOLD).text(label, 50, yPos, {
+        width: 135,
       });
-      doc
-        .fontSize(isProductId ? 9 : 10.5)
+      const textValue = String(value);
+      const valueHeight = doc
+        .fontSize(isProductId ? 9 : 10)
         .font(FONT_REGULAR)
-        .text(String(value), 200, yPos, {
-        width: isProductId ? 330 : 150,
-        lineBreak: false,
-      });
-      yPos += 18;
+        .heightOfString(textValue, { width: valueWidth });
+      doc
+        .fontSize(isProductId ? 9 : 10)
+        .font(FONT_REGULAR)
+        .text(textValue, 190, yPos, {
+          width: valueWidth,
+        });
+      yPos += Math.max(18, Math.ceil(valueHeight) + 5);
     });
 
     // Description
     if (product.description) {
-      doc.moveDown(1);
-      yPos = doc.y;
+      yPos = Math.max(yPos + 10, 230);
       doc.fontSize(11).font(FONT_BOLD).text('Mô tả:', 50, yPos);
-      doc.font(FONT_REGULAR).text(product.description, 50, yPos + 15, { width: 300 });
+      const descHeight = doc.fontSize(10).font(FONT_REGULAR).heightOfString(product.description, { width: 495 });
+      doc.fontSize(10).font(FONT_REGULAR).text(product.description, 50, yPos + 16, { width: 495 });
+      yPos += 24 + Math.ceil(descHeight);
     }
 
     // Blockchain Status Section
-    doc.moveDown(2);
-    yPos = doc.y + 20;
+    yPos = Math.max(yPos + 16, 240);
+    if (yPos > 660) {
+      doc.addPage();
+      yPos = 50;
+    }
     doc.fontSize(16).font(FONT_BOLD).text('TRẠNG THÁI BLOCKCHAIN', 50, yPos);
     doc.moveTo(50, yPos + 20).lineTo(350, yPos + 20).stroke();
 
@@ -189,41 +333,49 @@ export const exportProductToPDF = async (productId: string): Promise<Buffer> => 
     } else {
       yPos = 90;
       events.forEach((event, index) => {
-        if (yPos > 700) {
+        const descText = event.description || 'Không có mô tả';
+        const descHeight = doc.fontSize(9.5).font(FONT_REGULAR).heightOfString(descText, { width: 275 });
+        const boxHeight = Math.max(82, 56 + Math.ceil(descHeight) + 12);
+
+        if (yPos + boxHeight > 745) {
           doc.addPage();
           yPos = 50;
         }
 
         // Event box
-        doc.rect(50, yPos, 495, 80).stroke();
+        doc.rect(50, yPos, 495, boxHeight).stroke('#CBD5E1');
 
         // Event number circle
-        doc.circle(70, yPos + 40, 15).fill('#4A90A4');
-        doc.fillColor('white').fontSize(12).font(FONT_BOLD).text(String(index + 1), 63, yPos + 34);
+        doc.circle(72, yPos + 30, 14).fill('#0F6845');
+        doc.fillColor('white').fontSize(11).font(FONT_BOLD).text(String(index + 1), 62, yPos + 24, { width: 20, align: 'center' });
         doc.fillColor('black');
 
         // Event details
-        doc.fontSize(13).font(FONT_BOLD).text(getEventTypeName(event.eventType), 95, yPos + 10, { width: 200 });
-        doc.fontSize(10).font(FONT_REGULAR).text(formatDate(event.createdAt), 95, yPos + 28);
+        doc.fontSize(12).font(FONT_BOLD).text(getEventTypeName(event.eventType), 98, yPos + 10, { width: 265 });
+        doc.fontSize(9).font(FONT_REGULAR).fillColor('#475569').text(formatDate(event.createdAt), 98, yPos + 26, { width: 265 });
 
         const recorder = event.recorded_by as any;
         if (recorder) {
-          doc.text(`Người ghi: ${recorder.first_name || ''} ${recorder.last_name || ''}`.trim(), 95, yPos + 42);
+          doc.text(`Người ghi: ${recorder.first_name || ''} ${recorder.last_name || ''}`.trim(), 98, yPos + 40, { width: 265 });
         }
 
-        doc.text(event.description.substring(0, 60) + (event.description.length > 60 ? '...' : ''), 95, yPos + 56);
+        doc.fillColor('#0F172A').fontSize(9.5).text(descText, 98, yPos + 54, { width: 275 });
 
         // Blockchain status badge
         const statusText = getBlockchainStatus(event);
-        const statusColor = event.onChainStatus === 'confirmed' ? '#27ae60' : event.onChainStatus === 'pending' ? '#f39c12' : '#e74c3c';
-        doc.fillColor(statusColor).fontSize(9).text(statusText, 380, yPos + 10, { width: 150, align: 'right' });
-        doc.fillColor('black');
+        const statusColor = event.onChainStatus === 'confirmed' ? '#15803D' : event.onChainStatus === 'pending' ? '#B45309' : '#B91C1C';
+        doc.fillColor(statusColor).fontSize(8.5).font(FONT_BOLD).text(statusText, 382, yPos + 12, { width: 150, align: 'right' });
+        doc.fillColor('#475569').font(FONT_REGULAR);
 
         if (event.txHash) {
-          doc.fontSize(8).text(`TX: ${event.txHash.substring(0, 20)}...`, 380, yPos + 25, { width: 150, align: 'right' });
+          doc.fontSize(7.5).text(`TX: ${event.txHash.substring(0, 22)}...`, 382, yPos + 28, { width: 150, align: 'right' });
         }
+        if (event.blockNumber !== undefined && event.blockNumber !== null) {
+          doc.fontSize(7.5).text(`Block #${event.blockNumber}`, 382, yPos + 40, { width: 150, align: 'right' });
+        }
+        doc.fillColor('black');
 
-        yPos += 95;
+        yPos += boxHeight + 12;
       });
     }
 
@@ -245,9 +397,114 @@ export const exportProductToPDF = async (productId: string): Promise<Buffer> => 
   });
 };
 
-export const exportTraceTimeline = async (productId: string): Promise<Buffer> => {
-  // This uses the same logic as exportProductToPDF but focuses more on the timeline
-  return exportProductToPDF(productId);
+export const exportTraceTimeline = async (productId: string, actor?: ExportActor): Promise<Buffer> => {
+  const product = await Product.findOne(buildExportProductQuery(productId, actor))
+    .populate('farming_area', 'name address');
+
+  if (!product) {
+    throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
+  }
+
+  const events = await TraceEvent.find({ product: productId })
+    .populate('recorded_by', 'first_name last_name email')
+    .sort({ createdAt: 1 });
+
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A4', margin: 45, bufferPages: true });
+    const chunks: Buffer[] = [];
+
+    doc.on('data', (chunk) => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+    registerPdfFonts(doc);
+
+    doc.fontSize(20).font(FONT_BOLD).fillColor('#0F5132').text('NHẬT KÝ CANH TÁC & ĐỐI CHIẾU BLOCKCHAIN', { align: 'center' });
+    doc.moveDown(0.3);
+    doc.fontSize(10).font(FONT_REGULAR).fillColor('#475569').text(
+      `Lô: ${product.name} (${product.batch_code || productId}) · Xuất bản: ${formatDate(new Date())}`,
+      { align: 'center' }
+    );
+    doc.moveDown(1);
+    doc.moveTo(45, doc.y).lineTo(550, doc.y).stroke('#CBD5E1');
+
+    let yPos = doc.y + 14;
+    if (events.length === 0) {
+      doc.fontSize(11).fillColor('#334155').text('Chưa có sự kiện nào được ghi nhận cho lô này.', 45, yPos);
+    } else {
+      events.forEach((event, index) => {
+        const detailPairs = Object.entries((event.details || {}) as Record<string, unknown>)
+          .filter(([k, v]) => !HIDDEN_TIMELINE_KEYS.has(k) && !isHiddenTimelineValue(v))
+          .map(([k, v]) => formatTimelineDetail(k, v));
+        const detailsText = detailPairs.join(' · ');
+        const descText = event.description || '';
+        const hashLine = [
+          event.txHash ? `TX: ${event.txHash}` : '',
+          event.blockNumber != null ? `Block: #${event.blockNumber}` : '',
+          event.dataHash ? `Hash: ${event.dataHash}` : '',
+        ].filter(Boolean).join(' | ');
+        const descH = doc.fontSize(9.5).font(FONT_REGULAR).heightOfString(descText, { width: 475 });
+        const detailH = detailsText ? doc.fontSize(8.5).font(FONT_REGULAR).heightOfString(`Chi tiết: ${detailsText}`, { width: 475 }) + 8 : 0;
+        const hashH = hashLine ? doc.fontSize(7.5).font(FONT_REGULAR).heightOfString(hashLine, { width: 475 }) + 8 : 0;
+        const cardH = Math.max(76, 48 + Math.ceil(descH) + Math.ceil(detailH) + Math.ceil(hashH) + 14);
+
+        if (yPos + cardH > 755) {
+          doc.addPage();
+          yPos = 45;
+        }
+
+        doc.rect(45, yPos, 505, cardH).stroke('#CBD5E1');
+        doc.fontSize(11).font(FONT_BOLD).fillColor('#0F172A').text(
+          `${index + 1}. ${getEventTypeName(event.eventType)}`,
+          58,
+          yPos + 10,
+          { width: 310 }
+        );
+        const statusColor = event.onChainStatus === 'confirmed' ? '#15803D' : event.onChainStatus === 'pending' ? '#B45309' : '#B91C1C';
+        doc.fontSize(8.5).font(FONT_BOLD).fillColor(statusColor).text(
+          getBlockchainStatus(event),
+          375,
+          yPos + 11,
+          { width: 162, align: 'right' }
+        );
+
+        const recorder = event.recorded_by as any;
+        const recorderName = recorder ? `${recorder.first_name || ''} ${recorder.last_name || ''}`.trim() : 'Hệ thống';
+        doc.fontSize(8.5).font(FONT_REGULAR).fillColor('#64748B').text(
+          `${formatDate(event.createdAt)} · Người ghi: ${recorderName}`,
+          58,
+          yPos + 26,
+          { width: 475 }
+        );
+
+        let innerY = yPos + 42;
+        doc.fontSize(9.5).fillColor('#1E293B').text(descText, 58, innerY, { width: 475 });
+        innerY += Math.ceil(descH) + 6;
+
+        if (detailsText) {
+          doc.fontSize(8.5).fillColor('#334155').text(`Chi tiết: ${detailsText}`, 58, innerY, { width: 475 });
+          innerY += Math.ceil(detailH);
+        }
+
+        if (hashLine) {
+          doc.fontSize(7.5).fillColor('#475569').text(hashLine, 58, innerY, { width: 475 });
+        }
+
+        yPos += cardH + 10;
+      });
+    }
+
+    const pageRange = doc.bufferedPageRange();
+    for (let i = 0; i < pageRange.count; i += 1) {
+      doc.switchToPage(i);
+      doc.fontSize(8).font(FONT_REGULAR).fillColor('#64748B').text(
+        `AgriTrace · Nhật ký truy xuất lô ${product.batch_code || productId} — Trang ${i + 1}/${pageRange.count}`,
+        45,
+        doc.page.height - 55,
+        { align: 'center', width: 505, lineBreak: false }
+      );
+    }
+    doc.end();
+  });
 };
 
 export const exportProductsToExcel = async (filters: ProductFilter = {}): Promise<Buffer> => {
@@ -300,20 +557,13 @@ export const exportProductsToExcel = async (filters: ProductFilter = {}): Promis
 
   // Add data rows
   products.forEach((product) => {
-    const creator = product.created_by as any;
-    const statusMap: Record<string, string> = {
-      draft: 'Nháp',
-      active: 'Đang hoạt động',
-      completed: 'Hoàn thành',
-    };
-
     worksheet.addRow({
-      id: product._id.toString(),
-      name: product.name,
-      category: product.category,
-      type: product.type === 'Plant' ? 'Thực vật' : 'Động vật',
-      origin: product.origin || 'Việt Nam',
-      status: statusMap[product.status] || product.status,
+      id: product.batch_code || product._id.toString(),
+      name: sanitizeExcelCell(product.name),
+      category: sanitizeExcelCell(product.category),
+      type: product.type === 'Plant' ? 'Cây trồng' : 'Vật nuôi',
+      origin: sanitizeExcelCell(product.origin || 'Việt Nam'),
+      status: PRODUCT_STATUS_LABELS[product.status] || product.status,
       createdAt: formatDate((product as any).createdAt),
       eventsCount: eventCountMap.get(product._id.toString()) || 0,
     });
@@ -352,14 +602,20 @@ export const exportProductsToExcel = async (filters: ProductFilter = {}): Promis
   return Buffer.from(buffer);
 };
 
-export const generateQRCode = async (productId: string): Promise<Buffer> => {
-  const product = await Product.findOne({ _id: productId, isDeleted: { $ne: true } });
+export const generateQRCode = async (productId: string, actor?: ExportActor): Promise<Buffer> => {
+  const product = await Product.findOne(buildExportProductQuery(productId, actor));
 
   if (!product) {
     throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
 
-  const traceUrl = `${env.FRONTEND_URL}/trace/${productId}`;
+  if (product.status === 'draft') {
+    throw new BadRequestError(
+      'Không thể xuất mã QR công khai cho lô đang ở trạng thái Bản nháp. Hãy kích hoạt lô trước.'
+    );
+  }
+
+  const traceUrl = `${env.FRONTEND_URL}/trace/${product.batch_code || productId}`;
   const qrBuffer = await QRCode.toBuffer(traceUrl, {
     type: 'png',
     width: 400,
@@ -374,16 +630,23 @@ export const generateQRCode = async (productId: string): Promise<Buffer> => {
 };
 
 export const generateQRCodesBatch = async (productIds: string[]): Promise<Map<string, Buffer>> => {
-  const products = await Product.find({ _id: { $in: productIds }, isDeleted: { $ne: true } });
+  const matched = await Product.find({ _id: { $in: productIds }, isDeleted: { $ne: true } });
 
-  if (products.length === 0) {
+  if (matched.length === 0) {
     throw new NotFoundError('Không tìm thấy sản phẩm nào');
+  }
+
+  const products = matched.filter((item) => item.status !== 'draft');
+  if (products.length === 0) {
+    throw new BadRequestError(
+      'Không thể xuất mã QR công khai cho lô đang ở trạng thái Bản nháp. Hãy kích hoạt lô trước.'
+    );
   }
 
   const qrCodes = new Map<string, Buffer>();
 
   for (const product of products) {
-    const traceUrl = `${env.FRONTEND_URL}/trace/${product._id}`;
+    const traceUrl = `${env.FRONTEND_URL}/trace/${product.batch_code || product._id}`;
     const qrBuffer = await QRCode.toBuffer(traceUrl, {
       type: 'png',
       width: 400,
@@ -395,68 +658,92 @@ export const generateQRCodesBatch = async (productIds: string[]): Promise<Map<st
   return qrCodes;
 };
 
-export const generateQRCodesPDFBatch = async (productIds: string[]): Promise<Buffer> => {
-  const products = await Product.find({ _id: { $in: productIds }, isDeleted: { $ne: true } });
+export const generateQRCodesPDFBatch = async (
+  productIds: string[],
+  ownerFilter?: string
+): Promise<Buffer> => {
+  const query: Record<string, unknown> = { _id: { $in: productIds }, isDeleted: { $ne: true } };
+  if (ownerFilter) {
+    query.created_by = ownerFilter;
+  }
+  const matched = await Product.find(query);
 
-  if (products.length === 0) {
+  if (matched.length === 0) {
     throw new NotFoundError('Không tìm thấy sản phẩm nào');
   }
 
-  return new Promise(async (resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 30 });
-    const chunks: Buffer[] = [];
+  const products = matched.filter((item) => item.status !== 'draft');
+  if (products.length === 0) {
+    throw new BadRequestError(
+      'Không thể xuất mã QR công khai cho lô đang ở trạng thái Bản nháp. Hãy kích hoạt lô trước.'
+    );
+  }
 
-    doc.on('data', (chunk) => chunks.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', reject);
-    registerPdfFonts(doc);
-
-    // Title
-    doc.fontSize(20).font(FONT_BOLD).text('MÃ QR SẢN PHẨM', { align: 'center' });
-    doc.fontSize(10).font(FONT_REGULAR).text(`Ngày tạo: ${formatDate(new Date())}`, { align: 'center' });
-    doc.moveDown(2);
-
-    const qrSize = 150;
-    const colWidth = 180;
-    const rowHeight = 200;
-    const cols = 3;
-    const startX = 30;
-    let currentCol = 0;
-    let currentY = doc.y;
-
-    for (const product of products) {
-      if (currentY + rowHeight > doc.page.height - 50) {
-        doc.addPage();
-        currentY = 50;
-        currentCol = 0;
-      }
-
-      const x = startX + (currentCol * colWidth);
-      const traceUrl = `${env.FRONTEND_URL}/trace/${product._id}`;
+  const qrSize = 150;
+  const qrEntries = await Promise.all(
+    products.map(async (product) => {
+      const traceUrl = `${env.FRONTEND_URL}/trace/${product.batch_code || product._id}`;
       const qrDataUrl = await QRCode.toDataURL(traceUrl, { width: qrSize, margin: 1 });
-      const qrBuffer = Buffer.from(qrDataUrl.split(',')[1], 'base64');
+      return {
+        product,
+        qrBuffer: Buffer.from(qrDataUrl.split(',')[1], 'base64'),
+      };
+    })
+  );
 
-      doc.image(qrBuffer, x + 15, currentY, { width: qrSize });
-      doc.fontSize(9).font(FONT_BOLD).text(
-        product.name.substring(0, 20) + (product.name.length > 20 ? '...' : ''),
-        x,
-        currentY + qrSize + 5,
-        { width: colWidth, align: 'center' }
-      );
-      doc.fontSize(7).font(FONT_REGULAR).text(
-        product._id.toString().substring(0, 15) + '...',
-        x,
-        currentY + qrSize + 18,
-        { width: colWidth, align: 'center' }
-      );
+  return new Promise((resolve, reject) => {
+    try {
+      const doc = new PDFDocument({ size: 'A4', margin: 30 });
+      const chunks: Buffer[] = [];
 
-      currentCol++;
-      if (currentCol >= cols) {
-        currentCol = 0;
-        currentY += rowHeight;
+      doc.on('data', (chunk) => chunks.push(chunk));
+      doc.on('end', () => resolve(Buffer.concat(chunks)));
+      doc.on('error', reject);
+      registerPdfFonts(doc);
+
+      doc.fontSize(20).font(FONT_BOLD).text('MÃ QR SẢN PHẨM', { align: 'center' });
+      doc.fontSize(10).font(FONT_REGULAR).text(`Ngày tạo: ${formatDate(new Date())}`, { align: 'center' });
+      doc.moveDown(2);
+
+      const colWidth = 180;
+      const rowHeight = 200;
+      const cols = 3;
+      const startX = 30;
+      let currentCol = 0;
+      let currentY = doc.y;
+
+      for (const { product, qrBuffer } of qrEntries) {
+        if (currentY + rowHeight > doc.page.height - 50) {
+          doc.addPage();
+          currentY = 50;
+          currentCol = 0;
+        }
+
+        const x = startX + currentCol * colWidth;
+        doc.image(qrBuffer, x + 15, currentY, { width: qrSize });
+        doc.fontSize(9).font(FONT_BOLD).text(
+          product.name.substring(0, 20) + (product.name.length > 20 ? '...' : ''),
+          x,
+          currentY + qrSize + 5,
+          { width: colWidth, align: 'center' }
+        );
+        doc.fontSize(7).font(FONT_REGULAR).text(
+          product.batch_code || `${product._id.toString().substring(0, 15)}...`,
+          x,
+          currentY + qrSize + 18,
+          { width: colWidth, align: 'center' }
+        );
+
+        currentCol++;
+        if (currentCol >= cols) {
+          currentCol = 0;
+          currentY += rowHeight;
+        }
       }
-    }
 
-    doc.end();
+      doc.end();
+    } catch (error) {
+      reject(error);
+    }
   });
 };

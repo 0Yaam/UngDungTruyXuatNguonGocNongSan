@@ -46,12 +46,12 @@ const traceEventSchema = new Schema<ITraceEvent>(
     },
     eventType: {
       type: String,
-      required: [true, 'Vui l?ng ch?n lo?i h?nh ??ng'],
+      required: [true, 'Vui lòng chọn loại hành động'],
       enum: ACTION_TYPES,
     },
     description: {
       type: String,
-      required: [true, 'Vui l?ng nh?p m? t?'],
+      required: [true, 'Vui lòng nhập mô tả'],
     },
     details: {
       type: Schema.Types.Mixed,

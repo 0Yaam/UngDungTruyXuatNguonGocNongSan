@@ -25,22 +25,22 @@ export const updateUserRole = async (req: Request, res: Response) => {
   const { id } = req.params;
   const { role } = req.body;
 
-  const user = await adminService.updateUserRole(id, role);
-  res.status(StatusCodes.OK).json({ user, msg: 'Cập nhật role thành công' });
+  const user = await adminService.updateUserRole(id, role, req.user?.userId);
+  res.status(StatusCodes.OK).json({ user, msg: 'Cập nhật quyền người dùng thành công' });
 };
 
 export const toggleUserStatus = async (req: Request, res: Response) => {
   const { id } = req.params;
   const { isActive } = req.body;
 
-  const user = await adminService.toggleUserStatus(id, isActive);
+  const user = await adminService.toggleUserStatus(id, isActive, req.user?.userId);
   const statusMsg = isActive ? 'kích hoạt' : 'khóa';
   res.status(StatusCodes.OK).json({ user, msg: `Đã ${statusMsg} tài khoản` });
 };
 
 export const deleteUser = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const result = await adminService.deleteUser(id);
+  const result = await adminService.deleteUser(id, req.user?.userId);
   res.status(StatusCodes.OK).json(result);
 };
 

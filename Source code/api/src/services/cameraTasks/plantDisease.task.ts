@@ -1,4 +1,5 @@
 import Product from '../../models/Product';
+import { BadRequestError } from '../../utils/errors';
 import { detectCameraPlantDisease } from '../cameraDiseaseDetector.service';
 import { inferPlantDisease, resolveSupportedCrop } from '../plantDiseaseInference.service';
 import { CameraTaskDefinition } from './types';
@@ -12,7 +13,14 @@ export const plantDiseaseTask: CameraTaskDefinition = {
     let productName: string | undefined;
     let productCategory: string | undefined;
     if (camera.product) {
-      const product = await Product.findById((camera.product as any)?._id || camera.product).select('name category');
+      const product = await Product.findById((camera.product as any)?._id || camera.product).select(
+        'name category type'
+      );
+      if (product?.type === 'Animal') {
+        throw new BadRequestError(
+          'Tác vụ chẩn đoán bệnh cây chỉ hỗ trợ cho lô cây trồng, không áp dụng cho vật nuôi.'
+        );
+      }
       productName = product?.name;
       productCategory = product?.category;
     }

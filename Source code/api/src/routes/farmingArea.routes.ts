@@ -8,6 +8,7 @@ import {
   deleteFarmingArea,
 } from '../controllers/farmingArea.controller';
 import { authenticate, authorize } from '../middlewares/auth.middleware';
+import { auditCreate, auditDelete, auditUpdate } from '../middlewares/audit.middleware';
 
 const router = Router();
 
@@ -22,8 +23,13 @@ router.get('/:id', getFarmingArea);
 
 // Protected routes
 router.use(authenticate);
-router.post('/', authorize('admin', 'manager', 'farmer'), createFarmingArea);
-router.patch('/:id', authorize('admin', 'manager', 'farmer'), updateFarmingArea);
-router.delete('/:id', authorize('admin'), deleteFarmingArea);
+router.post(
+  '/',
+  authorize('admin', 'manager', 'farmer'),
+  auditCreate('FarmingArea', (_req, body: any) => body?.farmingArea?._id?.toString()),
+  createFarmingArea
+);
+router.patch('/:id', authorize('admin', 'manager', 'farmer'), auditUpdate('FarmingArea'), updateFarmingArea);
+router.delete('/:id', authorize('admin'), auditDelete('FarmingArea'), deleteFarmingArea);
 
 export default router;

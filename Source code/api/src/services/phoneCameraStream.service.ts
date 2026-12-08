@@ -17,6 +17,7 @@ interface CameraState extends CameraDefinition {
   publisher?: WebSocket;
   viewers: Set<WebSocket>;
   latestFrame?: Buffer;
+  lastDbSeenAt?: number;
 }
 
 const states = new Map<string, CameraState>();
@@ -45,10 +46,13 @@ const findDefinition = async (key: string): Promise<CameraDefinition | null> => 
     };
   }
 
+  const phonePattern = new RegExp(`^phone://${key}$`, 'i');
   const product = await Product.findOne({
+    isDeleted: { $ne: true },
+    status: { $ne: 'draft' },
     live_cameras: {
       $elemMatch: {
-        stream_url: `${PHONE_PREFIX}${key}`,
+        stream_url: phonePattern,
         is_active: true,
       },
     },
@@ -63,10 +67,22 @@ const findDefinition = async (key: string): Promise<CameraDefinition | null> => 
 };
 
 const getOrCreateState = async (key: string) => {
-  const existing = states.get(key);
-  if (existing) return existing;
   const definition = await findDefinition(key);
-  if (!definition) throw new Error('Camera code không tồn tại hoặc đã bị tắt/xóa');
+  if (!definition) {
+    const stale = states.get(key);
+    if (stale) {
+      stale.publisher?.close(4004, 'Camera removed');
+      for (const viewer of stale.viewers) viewer.close(4004, 'Camera removed');
+      states.delete(key);
+    }
+    throw new Error('Camera code không tồn tại hoặc đã bị tắt/xóa');
+  }
+  const existing = states.get(key);
+  if (existing) {
+    existing.cameraName = definition.cameraName;
+    existing.productId = definition.productId;
+    return existing;
+  }
   const state: CameraState = { key, ...definition, viewers: new Set() };
   states.set(key, state);
   return state;
@@ -86,10 +102,14 @@ const publishFrame = (state: CameraState, raw: RawData) => {
   for (const viewer of state.viewers) {
     if (viewer.readyState === WebSocket.OPEN) viewer.send(frame, { binary: true });
   }
-  void Camera.updateOne(
-    { code: state.key, source_type: 'phone' },
-    { $set: { last_seen: new Date(), last_error: '' } }
-  ).exec().catch(() => undefined);
+  const now = Date.now();
+  if (!state.lastDbSeenAt || now - state.lastDbSeenAt >= 10_000) {
+    state.lastDbSeenAt = now;
+    void Camera.updateOne(
+      { code: state.key, source_type: 'phone' },
+      { $set: { last_seen: new Date(now), last_error: '' } }
+    ).exec().catch(() => undefined);
+  }
 };
 
 export const getLatestPhoneCameraFrame = (key: string) => {
@@ -104,7 +124,12 @@ export const attachPhoneCameraWebSocket = (server: HttpServer) => {
   });
 
   server.on('upgrade', (request, socket, head) => {
-    const url = new URL(request.url || '/', 'http://localhost');
+    let url: URL;
+    try {
+      url = new URL(request.url || '/', 'http://localhost');
+    } catch {
+      return;
+    }
     if (url.pathname !== PATHNAME) return;
     const mode = url.searchParams.get('mode');
     const key = normalizeKey(url.searchParams.get('key'));
@@ -116,6 +141,7 @@ export const attachPhoneCameraWebSocket = (server: HttpServer) => {
 
     getOrCreateState(key)
       .then((state) => {
+        if (socket.destroyed) return;
         webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
           if (mode === 'publish') {
             state.publisher?.close(4001, 'Camera replaced by another publisher');
@@ -130,8 +156,11 @@ export const attachPhoneCameraWebSocket = (server: HttpServer) => {
               if (isBinary) publishFrame(state, data);
             });
             webSocket.on('close', () => {
-              if (state.publisher === webSocket) state.publisher = undefined;
-              broadcastJson(state, { type: 'camera_offline', key });
+              if (state.publisher === webSocket) {
+                state.publisher = undefined;
+                state.latestFrame = undefined;
+                broadcastJson(state, { type: 'camera_offline', key });
+              }
             });
             broadcastJson(state, { type: 'camera_online', key });
             return;
@@ -143,13 +172,15 @@ export const attachPhoneCameraWebSocket = (server: HttpServer) => {
             key,
             cameraName: state.cameraName,
           });
-          if (state.latestFrame) webSocket.send(state.latestFrame, { binary: true });
+          if (state.publisher && state.latestFrame) webSocket.send(state.latestFrame, { binary: true });
           webSocket.on('close', () => state.viewers.delete(webSocket));
         });
       })
       .catch(() => {
-        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
-        socket.destroy();
+        if (!socket.destroyed) {
+          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+        }
       });
   });
 
@@ -159,12 +190,14 @@ export const attachPhoneCameraWebSocket = (server: HttpServer) => {
         states.delete(key);
         continue;
       }
-      void findDefinition(key).then((definition) => {
-        if (definition) return;
-        state.publisher?.close(4004, 'Camera removed');
-        for (const viewer of state.viewers) viewer.close(4004, 'Camera removed');
-        states.delete(key);
-      });
+      void findDefinition(key)
+        .then((definition) => {
+          if (definition) return;
+          state.publisher?.close(4004, 'Camera removed');
+          for (const viewer of state.viewers) viewer.close(4004, 'Camera removed');
+          states.delete(key);
+        })
+        .catch(() => undefined);
     }
   }, 10_000);
   timer.unref();

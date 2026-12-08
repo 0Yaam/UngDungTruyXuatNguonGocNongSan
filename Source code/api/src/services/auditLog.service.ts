@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from 'express';
+import { Request } from 'express';
 import AuditLog, { AuditAction, AuditEntity, IAuditLog } from '../models/AuditLog';
 
 export interface AuditLogData {
@@ -174,45 +174,4 @@ export const getIpAddress = (req: Request): string => {
  */
 export const getUserAgent = (req: Request): string => {
   return req.headers['user-agent'] || 'unknown';
-};
-
-/**
- * Create audit middleware to auto-log actions
- */
-export const createAuditMiddleware = (
-  action: AuditAction,
-  entity: AuditEntity,
-  getEntityId?: (req: Request) => string | undefined
-) => {
-  return async (req: Request, res: Response, next: NextFunction) => {
-    // Store original json method to intercept response
-    const originalJson = res.json.bind(res);
-
-    res.json = (body: unknown) => {
-      // Only log on successful responses
-      if (res.statusCode >= 200 && res.statusCode < 300 && req.user) {
-        const entityId = getEntityId ? getEntityId(req) : req.params.id;
-
-        logAction({
-          action,
-          entity,
-          entityId,
-          actorId: req.user.userId,
-          actorEmail: req.user.email,
-          ipAddress: getIpAddress(req),
-          userAgent: getUserAgent(req),
-          metadata: {
-            method: req.method,
-            path: req.originalUrl,
-          },
-        }).catch((err) => {
-          console.error('Failed to create audit log:', err);
-        });
-      }
-
-      return originalJson(body);
-    };
-
-    next();
-  };
 };

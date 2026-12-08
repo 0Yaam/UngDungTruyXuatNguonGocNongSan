@@ -2,8 +2,30 @@ import mongoose from 'mongoose';
 import User, { IUser } from '../models/User';
 import Product from '../models/Product';
 import TraceEvent from '../models/TraceEvent';
+import FarmingArea from '../models/FarmingArea';
+import Camera from '../models/Camera';
+import Certification from '../models/Certification';
+import QualityInspection from '../models/QualityInspection';
+import SupplyChainRecord from '../models/SupplyChainRecord';
+import SupplyChainOrganization from '../models/SupplyChainOrganization';
+import DiseaseDetection from '../models/DiseaseDetection';
+import InventoryTransaction from '../models/InventoryTransaction';
 import { getProvider } from '../config/blockchain';
 import { BadRequestError, NotFoundError } from '../utils/errors';
+
+const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race<T>([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
 
 export interface DashboardStats {
   users: {
@@ -28,6 +50,9 @@ export interface DashboardStats {
   };
 }
 
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 export const getDashboardStats = async (): Promise<DashboardStats> => {
   const sevenDaysAgo = new Date();
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
@@ -42,15 +67,16 @@ export const getDashboardStats = async (): Promise<DashboardStats> => {
     traceEventsThisWeek,
     recentUsers,
     recentProducts,
-    recentTraceEvents,
   ] = await Promise.all([
     User.aggregate([
       { $group: { _id: '$role', count: { $sum: 1 } } },
     ]),
     Product.aggregate([
+      { $match: { isDeleted: { $ne: true } } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
     Product.aggregate([
+      { $match: { isDeleted: { $ne: true } } },
       { $group: { _id: '$type', count: { $sum: 1 } } },
     ]),
     TraceEvent.aggregate([
@@ -62,9 +88,9 @@ export const getDashboardStats = async (): Promise<DashboardStats> => {
     TraceEvent.countDocuments(),
     TraceEvent.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
     User.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
-    Product.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
-    TraceEvent.countDocuments({ createdAt: { $gte: sevenDaysAgo } }),
+    Product.countDocuments({ isDeleted: { $ne: true }, createdAt: { $gte: sevenDaysAgo } }),
   ]);
+  const recentTraceEvents = traceEventsThisWeek;
 
   const aggregateToRecord = (arr: { _id: string; count: number }[]): Record<string, number> => {
     return arr.reduce((acc, item) => {
@@ -127,16 +153,16 @@ export const getUsersWithPagination = async (
 ): Promise<PaginatedUsers> => {
   const query: Record<string, unknown> = {};
 
-  if (filters.role) {
-    query.role = filters.role;
+  if (typeof filters.role === 'string' && filters.role.trim()) {
+    query.role = filters.role.trim();
   }
 
   if (typeof filters.isActive === 'boolean') {
     query.isActive = filters.isActive;
   }
 
-  if (filters.search) {
-    const searchRegex = new RegExp(filters.search, 'i');
+  if (typeof filters.search === 'string' && filters.search.trim()) {
+    const searchRegex = new RegExp(escapeRegex(filters.search.trim()), 'i');
     query.$or = [
       { first_name: searchRegex },
       { last_name: searchRegex },
@@ -166,11 +192,28 @@ export const getUsersWithPagination = async (
 
 export const updateUserRole = async (
   userId: string,
-  newRole: 'admin' | 'manager' | 'farmer' | 'consumer'
+  newRole: 'admin' | 'manager' | 'farmer' | 'consumer',
+  actorUserId?: string
 ): Promise<IUser> => {
   const validRoles = ['admin', 'manager', 'farmer', 'consumer'];
   if (!validRoles.includes(newRole)) {
-    throw new BadRequestError(`Role không hợp lệ. Các role hợp lệ: ${validRoles.join(', ')}`);
+    throw new BadRequestError(`Quyền không hợp lệ. Các quyền hợp lệ: ${validRoles.join(', ')}`);
+  }
+
+  if (actorUserId && actorUserId === userId && newRole !== 'admin') {
+    throw new BadRequestError('Bạn không thể tự hạ quyền quản trị của chính mình');
+  }
+
+  const currentUser = await User.findById(userId);
+  if (!currentUser) {
+    throw new NotFoundError(`Không tìm thấy người dùng với ID: ${userId}`);
+  }
+
+  if (currentUser.role === 'admin' && newRole !== 'admin') {
+    const activeAdminCount = await User.countDocuments({ role: 'admin', isActive: { $ne: false } });
+    if (activeAdminCount <= 1) {
+      throw new BadRequestError('Không thể hạ quyền quản trị viên hoạt động cuối cùng trong hệ thống');
+    }
   }
 
   const user = await User.findByIdAndUpdate(
@@ -179,31 +222,51 @@ export const updateUserRole = async (
     { new: true, runValidators: true }
   ).select('-password');
 
-  if (!user) {
-    throw new NotFoundError(`Không tìm thấy người dùng với ID: ${userId}`);
-  }
-
-  return user;
+  return user!;
 };
 
 export const toggleUserStatus = async (
   userId: string,
-  isActive: boolean
+  isActive: boolean,
+  actorUserId?: string
 ): Promise<IUser> => {
+  if (typeof isActive !== 'boolean') {
+    throw new BadRequestError('Trạng thái hoạt động phải là giá trị đúng/sai');
+  }
+
+  if (actorUserId && actorUserId === userId && !isActive) {
+    throw new BadRequestError('Bạn không thể tự khóa tài khoản của chính mình');
+  }
+
+  const currentUser = await User.findById(userId);
+  if (!currentUser) {
+    throw new NotFoundError(`Không tìm thấy người dùng với ID: ${userId}`);
+  }
+
+  if (currentUser.role === 'admin' && !isActive) {
+    const activeAdminCount = await User.countDocuments({ role: 'admin', isActive: { $ne: false } });
+    if (activeAdminCount <= 1) {
+      throw new BadRequestError('Không thể khóa quản trị viên hoạt động cuối cùng trong hệ thống');
+    }
+  }
+
   const user = await User.findByIdAndUpdate(
     userId,
     { isActive },
     { new: true, runValidators: true }
   ).select('-password');
 
-  if (!user) {
-    throw new NotFoundError(`Không tìm thấy người dùng với ID: ${userId}`);
-  }
-
-  return user;
+  return user!;
 };
 
-export const deleteUser = async (userId: string): Promise<{ message: string }> => {
+export const deleteUser = async (
+  userId: string,
+  actorUserId?: string
+): Promise<{ message: string }> => {
+  if (actorUserId && actorUserId === userId) {
+    throw new BadRequestError('Bạn không thể tự xóa tài khoản của chính mình');
+  }
+
   const user = await User.findById(userId);
 
   if (!user) {
@@ -213,8 +276,27 @@ export const deleteUser = async (userId: string): Promise<{ message: string }> =
   if (user.role === 'admin') {
     const adminCount = await User.countDocuments({ role: 'admin' });
     if (adminCount <= 1) {
-      throw new BadRequestError('Không thể xóa admin cuối cùng trong hệ thống');
+      throw new BadRequestError('Không thể xóa quản trị viên cuối cùng trong hệ thống');
     }
+  }
+
+  const relatedCounts = await Promise.all([
+    Product.countDocuments({ created_by: userId }),
+    FarmingArea.countDocuments({ owner: userId }),
+    TraceEvent.countDocuments({ recorded_by: userId }),
+    Camera.countDocuments({ owner: userId }),
+    Certification.countDocuments({ holder: userId }),
+    QualityInspection.countDocuments({ created_by: userId }),
+    SupplyChainRecord.countDocuments({ created_by: userId }),
+    SupplyChainOrganization.countDocuments({ created_by: userId }),
+    DiseaseDetection.countDocuments({ detected_by: userId }),
+    InventoryTransaction.countDocuments({ created_by: userId }),
+  ]);
+
+  if (relatedCounts.some((count) => count > 0)) {
+    throw new BadRequestError(
+      'Không thể xóa tài khoản đã gắn với dữ liệu nghiệp vụ (lô nông sản, vùng trồng, nhật ký, camera, chứng nhận hoặc chuỗi cung ứng). Vui lòng dùng chức năng "Khóa" để bảo toàn lịch sử dữ liệu.'
+    );
   }
 
   await User.findByIdAndDelete(userId);
@@ -258,14 +340,19 @@ export const getSystemHealth = async (): Promise<SystemHealth> => {
     health.status = 'unhealthy';
   }
 
-  // Check blockchain connection
+  // Check blockchain connection (bounded timeout so health check never hangs)
   try {
     const provider = getProvider();
-    const network = await provider.getNetwork();
-    const blockNumber = await provider.getBlockNumber();
+    const [network, blockNumber] = await withTimeout(
+      Promise.all([provider.getNetwork(), provider.getBlockNumber()]),
+      3000
+    );
 
     health.blockchain.status = 'connected';
-    health.blockchain.network = network.name;
+    health.blockchain.network =
+      network.name && network.name !== 'unknown'
+        ? network.name
+        : `local (chainId ${network.chainId.toString()})`;
     health.blockchain.blockNumber = blockNumber;
   } catch (error) {
     health.blockchain.status = 'error';

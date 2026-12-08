@@ -1,8 +1,9 @@
 import { Router } from 'express';
-import { getPublicTrace } from '../controllers/publicTrace.controller';
+import { getPublicTrace, listPublicProducts } from '../controllers/publicTrace.controller';
 
 const router = Router();
 
+router.get('/products', listPublicProducts);
 router.get('/trace/:productId', getPublicTrace);
 
 export default router;

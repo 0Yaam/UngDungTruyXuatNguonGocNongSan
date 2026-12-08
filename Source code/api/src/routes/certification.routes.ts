@@ -10,6 +10,7 @@ import {
   checkExpiredCertifications,
 } from '../controllers/certification.controller';
 import { authenticate, authorize } from '../middlewares/auth.middleware';
+import { auditCreate, auditDelete, auditUpdate } from '../middlewares/audit.middleware';
 
 const router = Router();
 
@@ -21,13 +22,18 @@ router.get('/:id', getCertification);
 
 // Protected routes
 router.use(authenticate);
-router.post('/', authorize('admin', 'manager'), createCertification);
+router.post(
+  '/',
+  authorize('admin', 'manager'),
+  auditCreate('Certification', (_req, body: any) => body?.certification?._id?.toString()),
+  createCertification
+);
 router.post(
   '/check-expired',
   authorize('admin'),
   checkExpiredCertifications
 );
-router.patch('/:id', authorize('admin', 'manager'), updateCertification);
-router.delete('/:id', authorize('admin'), deleteCertification);
+router.patch('/:id', authorize('admin', 'manager'), auditUpdate('Certification'), updateCertification);
+router.delete('/:id', authorize('admin'), auditDelete('Certification'), deleteCertification);
 
 export default router;

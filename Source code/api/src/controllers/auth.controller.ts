@@ -18,6 +18,11 @@ export const logout = async (_req: Request, res: Response) => {
   res.status(StatusCodes.OK).json({ msg: 'Đăng xuất thành công' });
 };
 
+export const getProfile = async (req: Request, res: Response) => {
+  const user = await authService.getCurrentUser(req.user!.userId);
+  res.status(StatusCodes.OK).json({ user });
+};
+
 export const forgotPassword = async (req: Request, res: Response) => {
   const { email } = req.body;
   const result = await authService.forgotPassword(email);

@@ -1,6 +1,7 @@
+import { Types } from 'mongoose';
 import Product from '../../models/Product';
 import TraceEvent, { ACTION_TYPES, type ActionType } from '../../models/TraceEvent';
-import { NotFoundError } from '../../utils/errors';
+import { BadRequestError, NotFoundError } from '../../utils/errors';
 import {
   decodeTraceabilityTransaction,
   getBlockchainProvider,
@@ -62,18 +63,26 @@ export const verifyActionOnChain = async (
 export const getDecodedTransactionFromChain = async (
   txHash: string
 ): Promise<DecodedBlockchainTransaction> => {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(txHash || '')) {
+    throw new BadRequestError('Mã giao dịch (txHash) không hợp lệ');
+  }
   const provider = getBlockchainProvider();
-  const [tx, receipt] = await Promise.all([
-    provider.getTransaction(txHash),
-    provider.getTransactionReceipt(txHash),
-  ]);
+  const [tx, receipt] = await withTimeout(
+    Promise.all([
+      provider.getTransaction(txHash),
+      provider.getTransactionReceipt(txHash),
+    ]),
+    BLOCKCHAIN_READ_TIMEOUT_MS
+  );
 
   if (!tx) {
-    throw new NotFoundError(`Khong tim thay giao dich ${txHash}`);
+    throw new NotFoundError(`Không tìm thấy giao dịch ${txHash}`);
   }
 
   const block =
-    tx.blockNumber !== null ? await provider.getBlock(tx.blockNumber) : null;
+    tx.blockNumber !== null
+      ? await withTimeout(provider.getBlock(tx.blockNumber), BLOCKCHAIN_READ_TIMEOUT_MS).catch(() => null)
+      : null;
   const parsed = decodeTraceabilityTransaction(tx.data);
 
   let batchId: string | undefined;
@@ -109,21 +118,78 @@ export const getDecodedTransactionFromChain = async (
   };
 };
 
+const BLOCKCHAIN_READ_TIMEOUT_MS = 2500;
+
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race<T>([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
+
+const isPublicRole = (userRole?: string) => !userRole || userRole === 'consumer';
+
+const resolveVisibleBatch = async (
+  identifier: string,
+  userRole?: string
+): Promise<{
+  resolvedBatchId: string;
+  product: { _id: Types.ObjectId; batchTxHash?: string; createdAt?: Date } | null;
+}> => {
+  const normalized = (identifier || '').trim();
+  if (!normalized) {
+    throw new NotFoundError('Không tìm thấy thông tin lô blockchain');
+  }
+
+  const isObjectId = /^[a-fA-F0-9]{24}$/.test(normalized) && Types.ObjectId.isValid(normalized);
+  const rawProduct = isObjectId
+    ? await Product.findById(normalized).select('_id batchTxHash createdAt status isDeleted').lean()
+    : await Product.findOne({
+        batch_code: new RegExp(`^${escapeRegex(normalized)}$`, 'i'),
+      })
+        .select('_id batchTxHash createdAt status isDeleted')
+        .lean();
+
+  if (rawProduct) {
+    if (rawProduct.isDeleted === true || (isPublicRole(userRole) && rawProduct.status === 'draft')) {
+      throw new NotFoundError(`Không tìm thấy lô ${normalized}`);
+    }
+    return {
+      resolvedBatchId: rawProduct._id.toString(),
+      product: rawProduct,
+    };
+  }
+
+  return {
+    resolvedBatchId: normalized,
+    product: null,
+  };
+};
+
 export const getIndexedTransactionsForBatch = async (
-  batchId: string
+  batchId: string,
+  userRole?: string
 ): Promise<IndexedBlockchainTransaction[]> => {
-  const [product, events] = await Promise.all([
-    Product.findById(batchId).select('batchTxHash createdAt'),
-    TraceEvent.find({
-      batchId,
-      txHash: { $exists: true, $ne: '' },
-    })
-      .select(
-        '_id txHash blockNumber createdAt eventType dataHash actionIndex onChainStatus'
-      )
-      .sort({ createdAt: 1 })
-      .lean(),
-  ]);
+  const { resolvedBatchId, product } = await resolveVisibleBatch(batchId, userRole);
+  const events = await TraceEvent.find({
+    batchId: resolvedBatchId,
+    txHash: { $exists: true, $ne: '' },
+  })
+    .select(
+      '_id txHash blockNumber createdAt eventType dataHash actionIndex onChainStatus'
+    )
+    .sort({ createdAt: 1 })
+    .lean();
 
   const transactions: IndexedBlockchainTransaction[] = [];
 
@@ -154,17 +220,24 @@ export const getIndexedTransactionsForBatch = async (
 };
 
 export const getBatchBlockchainSnapshot = async (
-  batchId: string
+  batchId: string,
+  userRole?: string
 ): Promise<BatchBlockchainSnapshot> => {
+  const { resolvedBatchId } = await resolveVisibleBatch(batchId, userRole);
   const [exists, indexedTransactions] = await Promise.all([
-    batchExistsOnChain(batchId).catch(() => false),
-    getIndexedTransactionsForBatch(batchId),
+    withTimeout(batchExistsOnChain(resolvedBatchId), BLOCKCHAIN_READ_TIMEOUT_MS).catch(() => false),
+    getIndexedTransactionsForBatch(resolvedBatchId, userRole),
   ]);
 
-  const history = exists ? await getBatchHistoryFromChain(batchId) : null;
+  const history = exists
+    ? await withTimeout(
+        getBatchHistoryFromChain(resolvedBatchId),
+        BLOCKCHAIN_READ_TIMEOUT_MS
+      ).catch(() => null)
+    : null;
 
   return {
-    batchId,
+    batchId: resolvedBatchId,
     history,
     indexedTransactions,
   };

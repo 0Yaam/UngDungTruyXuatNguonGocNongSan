@@ -1,11 +1,10 @@
 import { Request, Response } from 'express';
-import { StatusCodes } from 'http-status-codes';
 import * as exportService from '../services/export.service';
-import { BadRequestError } from '../utils/errors';
+import { BadRequestError, UnauthorizedError } from '../utils/errors';
 
 export const exportProductPDF = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const pdfBuffer = await exportService.exportProductToPDF(id);
+  const pdfBuffer = await exportService.exportProductToPDF(id, req.user);
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="product-trace-${id}.pdf"`);
@@ -15,7 +14,7 @@ export const exportProductPDF = async (req: Request, res: Response) => {
 
 export const exportTraceTimeline = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const pdfBuffer = await exportService.exportTraceTimeline(id);
+  const pdfBuffer = await exportService.exportTraceTimeline(id, req.user);
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="trace-timeline-${id}.pdf"`);
@@ -24,6 +23,10 @@ export const exportTraceTimeline = async (req: Request, res: Response) => {
 };
 
 export const exportProductsExcel = async (req: Request, res: Response) => {
+  if (!req.user || req.user.role === 'consumer') {
+    throw new UnauthorizedError('Bạn không có quyền xuất bảng tổng hợp Excel');
+  }
+
   const { status, category, type } = req.query;
 
   const filters: {
@@ -37,8 +40,8 @@ export const exportProductsExcel = async (req: Request, res: Response) => {
   if (category && typeof category === 'string') filters.category = category;
   if (type && typeof type === 'string') filters.type = type;
 
-  // If user is not admin, only export their own products
-  if (req.user && req.user.role !== 'admin') {
+  // Admin and manager export organization-wide products; farmer exports their own lots.
+  if (req.user.role === 'farmer') {
     filters.created_by = req.user.userId;
   }
 
@@ -53,7 +56,7 @@ export const exportProductsExcel = async (req: Request, res: Response) => {
 
 export const getProductQRCode = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const qrBuffer = await exportService.generateQRCode(id);
+  const qrBuffer = await exportService.generateQRCode(id, req.user);
 
   res.setHeader('Content-Type', 'image/png');
   res.setHeader('Content-Disposition', `attachment; filename="qr-${id}.png"`);
@@ -62,6 +65,10 @@ export const getProductQRCode = async (req: Request, res: Response) => {
 };
 
 export const generateBatchQRCodes = async (req: Request, res: Response) => {
+  if (!req.user || req.user.role === 'consumer') {
+    throw new UnauthorizedError('Bạn không có quyền xuất bộ mã QR hàng loạt');
+  }
+
   const { productIds } = req.body;
 
   if (!productIds || !Array.isArray(productIds) || productIds.length === 0) {
@@ -72,8 +79,9 @@ export const generateBatchQRCodes = async (req: Request, res: Response) => {
     throw new BadRequestError('Chỉ có thể tạo tối đa 100 mã QR cùng lúc');
   }
 
-  // Generate PDF with all QR codes
-  const pdfBuffer = await exportService.generateQRCodesPDFBatch(productIds);
+  // Generate PDF with all QR codes (farmers are scoped to their own lots)
+  const ownerFilter = req.user.role === 'farmer' ? req.user.userId : undefined;
+  const pdfBuffer = await exportService.generateQRCodesPDFBatch(productIds, ownerFilter);
 
   const timestamp = new Date().toISOString().split('T')[0];
   res.setHeader('Content-Type', 'application/pdf');

@@ -14,7 +14,7 @@ export const createTraceEvent = async (req: Request, res: Response) => {
   const event = result.traceEvent;
 
   res.status(StatusCodes.CREATED).json({
-    msg: result.warning || 'T?o s? ki?n th?nh c?ng',
+    msg: result.warning || 'Tạo sự kiện thành công',
     warning: result.warning || null,
     event,
     traceEvent: event,
@@ -26,17 +26,17 @@ export const createTraceEvent = async (req: Request, res: Response) => {
 };
 
 export const getEventsByProduct = async (req: Request, res: Response) => {
-  const events = await traceService.getEventsByProduct(req.params.productId);
+  const events = await traceService.getEventsByProduct(req.params.productId, req.user?.role);
   res.status(StatusCodes.OK).json({ events, count: events.length });
 };
 
 export const getFullTrace = async (req: Request, res: Response) => {
-  const result = await traceService.getFullTrace(req.params.productId);
+  const result = await traceService.getFullTrace(req.params.productId, req.user?.role);
   res.status(StatusCodes.OK).json(result);
 };
 
 export const verifyTraceEvent = async (req: Request, res: Response) => {
-  const result = await traceService.verifyTraceEvent(req.params.eventId);
+  const result = await traceService.verifyTraceEvent(req.params.eventId, req.user?.role);
   res.status(StatusCodes.OK).json(result);
 };
 

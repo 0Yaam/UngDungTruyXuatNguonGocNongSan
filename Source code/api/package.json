@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "nodemon",
     "build": "tsc",
-    "test": "npm run build && node --test dist/**/*.test.js",
+    "test": "npm run build && node --test dist",
     "test:smoke": "npm run build && node --test dist/services/plantDiseaseInference.smoke.test.js",
     "start": "node dist/index.js",
     "seed:cameras": "ts-node src/scripts/seed-demo-cameras.ts",

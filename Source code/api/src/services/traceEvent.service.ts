@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import TraceEvent, { ActionType } from '../models/TraceEvent';
 import Product from '../models/Product';
 import {
@@ -11,42 +12,88 @@ import {
   recordActionOnChain,
   verifyActionOnChain,
   hashEventData,
-  createBatchOnChain,
-  batchExistsOnChain,
+  ensureBatchOnChain,
   assertContractDeployed,
 } from './blockchain.service';
 import { notifyTraceEventAdded } from './notification.service';
+import { syncExpiredCertificationStatuses } from './certification.service';
 import env from '../config/env';
+import { sanitizeMediaItems } from '../utils/urlValidation';
 import QualityInspection from '../models/QualityInspection';
 import SupplyChainRecord from '../models/SupplyChainRecord';
+
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const buildProductLookupQuery = (identifier: string, userRole?: string) => {
+  const normalized = (identifier || '').trim();
+  const query: Record<string, unknown> = { isDeleted: { $ne: true } };
+  if (!userRole || userRole === 'consumer') {
+    query.status = { $ne: 'draft' };
+  }
+  if (/^[a-fA-F0-9]{24}$/.test(normalized) && Types.ObjectId.isValid(normalized)) {
+    query._id = normalized;
+  } else {
+    query.batch_code = new RegExp(`^${escapeRegex(normalized)}$`, 'i');
+  }
+  return query;
+};
 
 const isBlockchainConfigured = () =>
   !!(env.CONTRACT_ADDRESS && env.BLOCKCHAIN_PRIVATE_KEY);
 
 const BLOCKCHAIN_READ_TIMEOUT_MS = 2500;
 
-const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number) =>
-  Promise.race<T>([
-    promise,
-    new Promise<T>((_, reject) => {
-      setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
-    }),
-  ]);
+const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number) => {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race<T>([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+};
 
-const blockchainErrorMessage = (error: any): string => {
+const BLOCKCHAIN_NETWORK_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+export const isBlockchainUnavailable = (error: any): boolean => {
+  const code = String(error?.code || error?.cause?.code || error?.error?.code || '').toUpperCase();
+  const message = String(
+    error?.shortMessage || error?.reason || error?.message || ''
+  ).toLowerCase();
+  return (
+    BLOCKCHAIN_NETWORK_ERROR_CODES.has(code) ||
+    message.includes('econnrefused') ||
+    message.includes('enotfound') ||
+    message.includes('eai_again') ||
+    message.includes('ehostunreach') ||
+    message.includes('etimedout') ||
+    message.includes('econnreset') ||
+    message.includes('fetch failed') ||
+    message.includes('failed to detect network') ||
+    message.includes('could not decode result data') ||
+    message.includes('no data present')
+  );
+};
+
+export const blockchainErrorMessage = (error: any): string => {
   const rawMessage = String(
     error?.shortMessage || error?.reason || error?.message || 'Lỗi blockchain không xác định'
   );
   const normalized = rawMessage.toLowerCase();
-
-  if (
-    error?.code === 'ECONNREFUSED' ||
-    normalized.includes('econnrefused') ||
-    normalized.includes('failed to detect network') ||
-    normalized.includes('could not coalesce error')
-  ) {
-    return `Không kết nối được node blockchain tại ${env.BLOCKCHAIN_RPC_URL}. Hãy khởi động Hardhat node trước khi ghi lại.`;
-  }
 
   if (
     normalized.includes('could not decode result data') ||
@@ -56,21 +103,15 @@ const blockchainErrorMessage = (error: any): string => {
     return 'Không tìm thấy smart contract tại địa chỉ đã cấu hình. Hãy deploy lại contract và cập nhật CONTRACT_ADDRESS.';
   }
 
+  if (isBlockchainUnavailable(error)) {
+    return 'Không kết nối được node blockchain. Vui lòng kiểm tra dịch vụ blockchain rồi thử ghi lại.';
+  }
+
   if (normalized.includes('insufficient funds')) {
     return 'Ví ghi blockchain không đủ phí giao dịch.';
   }
 
   return rawMessage;
-};
-
-const isBlockchainUnavailable = (error: any) => {
-  const message = String(error?.message || '').toLowerCase();
-  return (
-    error?.code === 'ECONNREFUSED' ||
-    message.includes('econnrefused') ||
-    message.includes('failed to detect network') ||
-    message.includes('could not decode result data')
-  );
 };
 
 const buildCoreData = (event: {
@@ -102,47 +143,9 @@ const assertCanManageProduct = (
 const normalizeMedia = (
   files?: Array<
     string | { path?: string; filename?: string; mimeType?: string }
-  >
-) => {
-  if (!Array.isArray(files)) return [];
-
-  return files
-    .map((file) => {
-      if (typeof file === 'string') {
-        const normalizedPath = file.trim();
-        if (!normalizedPath) return null;
-
-        const parts = normalizedPath.split(/[\/]/);
-        return {
-          path: normalizedPath,
-          filename: parts[parts.length - 1] || 'image',
-          mimeType: undefined,
-        };
-      }
-
-      if (file && typeof file === 'object') {
-        const normalizedPath = file.path?.trim();
-        if (!normalizedPath) return null;
-
-        return {
-          path: normalizedPath,
-          filename:
-            file.filename?.trim() ||
-            normalizedPath.split(/[\/]/).pop() ||
-            'file',
-          mimeType: file.mimeType?.trim() || undefined,
-        };
-      }
-
-      return null;
-    })
-    .filter(
-      (
-        file
-      ): file is { path: string; filename: string; mimeType: string | undefined } =>
-        Boolean(file)
-    );
-};
+  >,
+  errorMessage = 'Đường dẫn tệp đính kèm không hợp lệ'
+) => sanitizeMediaItems(files, errorMessage);
 
 export const createTraceEvent = async (
   data: {
@@ -167,7 +170,7 @@ export const createTraceEvent = async (
   const product = await Product.findOne({ _id: productId, isDeleted: { $ne: true } });
 
   if (!product) {
-    throw new NotFoundError(`Kh?ng t?m th?y s?n ph?m ${productId}`);
+    throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
 
   assertCanManageProduct(product.created_by.toString(), userId, userRole);
@@ -184,9 +187,19 @@ export const createTraceEvent = async (
     );
   }
 
+  if (product.status === 'recalled') {
+    throw new BadRequestError(
+      'Lô nông sản đã bị thu hồi, không thể ghi thêm hoạt động canh tác mới.'
+    );
+  }
+
+  if (typeof description !== 'string' || !description.trim()) {
+    throw new BadRequestError('Vui lòng nhập mô tả hoạt động canh tác');
+  }
+
   const batchId = product._id.toString();
-  const normalizedImages = normalizeMedia(images);
-  const normalizedVideos = normalizeMedia(videos);
+  const normalizedImages = normalizeMedia(images, 'Đường dẫn ảnh nhật ký không hợp lệ');
+  const normalizedVideos = normalizeMedia(videos, 'Đường dẫn video nhật ký không hợp lệ');
 
   // Hash only core fields. Images stay off-chain.
   const coreData = buildCoreData({
@@ -226,15 +239,19 @@ export const createTraceEvent = async (
     return {
       traceEvent,
       blockchain: null,
-      warning: 'Blockchain ch?a ???c c?u h?nh. D? li?u ?? l?u off-chain v?i hash c?c b?.',
+      warning: 'Blockchain chưa được cấu hình. Dữ liệu đã lưu off-chain với mã băm cục bộ.',
     };
   }
 
   try {
     await assertContractDeployed();
-    const existsOnChain = await batchExistsOnChain(batchId);
-    if (!existsOnChain) {
-      await createBatchOnChain(batchId);
+    const batchResult = await ensureBatchOnChain(batchId);
+    if (batchResult.created || !product.onChainBatchId) {
+      const productUpdate: Record<string, unknown> = { onChainBatchId: batchId };
+      if (batchResult.txHash) {
+        productUpdate.batchTxHash = batchResult.txHash;
+      }
+      await Product.updateOne({ _id: product._id }, { $set: productUpdate });
     }
 
     const chainResult = await recordActionOnChain(batchId, coreData, eventType);
@@ -265,32 +282,41 @@ export const createTraceEvent = async (
     return {
       traceEvent,
       blockchain: null,
-      warning: 'Ghi blockchain th?t b?i, d? li?u ?? l?u off-chain.',
+      warning: 'Ghi blockchain thất bại, dữ liệu đã lưu off-chain.',
     };
   }
 };
 
-export const getEventsByProduct = async (productId: string) => {
-  const product = await Product.findOne({ _id: productId, isDeleted: { $ne: true } });
+export const getEventsByProduct = async (productId: string, userRole?: string) => {
+  const normalized = (productId || '').trim();
+  if (!normalized) {
+    throw new NotFoundError('Không tìm thấy sản phẩm');
+  }
+  const product = await Product.findOne(buildProductLookupQuery(normalized, userRole));
   if (!product) {
-    throw new NotFoundError(`Kh?ng t?m th?y s?n ph?m ${productId}`);
+    throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
 
-  return TraceEvent.find({ product: productId })
+  return TraceEvent.find({ product: product._id })
     .populate('recorded_by', 'first_name last_name email')
     .sort({ createdAt: 1 });
 };
 
-export const getFullTrace = async (productId: string) => {
-  const product = await Product.findOne({ _id: productId, isDeleted: { $ne: true } })
+export const getFullTrace = async (productId: string, userRole?: string) => {
+  const normalized = (productId || '').trim();
+  if (!normalized) {
+    throw new NotFoundError('Không tìm thấy sản phẩm');
+  }
+  await syncExpiredCertificationStatuses();
+  const product = await Product.findOne(buildProductLookupQuery(normalized, userRole))
     .populate('created_by', 'first_name last_name')
     .populate({
       path: 'farming_area',
-      select: 'name address area_size coordinates owner',
+      select: 'name address area_size status coordinates owner',
       populate: [
         {
           path: 'certifications',
-          select: 'name type certificate_number status expiry_date issuing_authority scope'
+          select: 'name type certificate_number status expiry_date issuing_authority scope document_url'
         },
         {
           path: 'owner',
@@ -303,15 +329,17 @@ export const getFullTrace = async (productId: string) => {
     throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
 
+  const resolvedProductId = product._id;
+
   const [events, qualityInspections, supplyChainRecords] = await Promise.all([
-    TraceEvent.find({ product: productId })
+    TraceEvent.find({ product: resolvedProductId })
       .populate('recorded_by', 'first_name last_name')
       .sort({ createdAt: 1 }),
-    QualityInspection.find({ product: productId })
+    QualityInspection.find({ product: resolvedProductId })
       .populate('created_by', 'first_name last_name')
       .sort({ sample_date: -1 }),
     SupplyChainRecord.find({
-      $or: [{ product: productId }, { related_products: productId }],
+      $or: [{ product: resolvedProductId }, { related_products: resolvedProductId }],
     })
       .populate('product', 'name category origin')
       .populate('related_products', 'name category origin')
@@ -333,16 +361,28 @@ export const getFullTrace = async (productId: string) => {
   return { product, events, qualityInspections, supplyChainRecords, onChain };
 };
 
-export const verifyTraceEvent = async (eventId: string) => {
+export const verifyTraceEvent = async (eventId: string, userRole?: string) => {
   const event = await TraceEvent.findById(eventId);
   if (!event) {
-    throw new NotFoundError(`Kh?ng t?m th?y s? ki?n ${eventId}`);
+    throw new NotFoundError(`Không tìm thấy sự kiện ${eventId}`);
+  }
+
+  const productQuery: Record<string, unknown> = {
+    _id: event.product,
+    isDeleted: { $ne: true },
+  };
+  if (!userRole || userRole === 'consumer') {
+    productQuery.status = { $ne: 'draft' };
+  }
+  const productExists = await Product.exists(productQuery);
+  if (!productExists) {
+    throw new NotFoundError(`Không tìm thấy sự kiện ${eventId}`);
   }
 
   if (event.onChainStatus !== 'confirmed' || event.actionIndex === undefined) {
     return {
       verified: false,
-      reason: 'S? ki?n ch?a ???c ghi l?n blockchain',
+      reason: 'Sự kiện chưa được ghi lên blockchain',
       event,
     };
   }
@@ -368,7 +408,8 @@ export const verifyTraceEvent = async (eventId: string) => {
   } catch (error: any) {
     return {
       verified: false,
-      reason: `L?i khi ki?m tra blockchain: ${error.message}`,
+      error: true,
+      reason: `Lỗi khi kiểm tra blockchain: ${error.message}`,
       event,
     };
   }
@@ -395,6 +436,12 @@ export const retryTraceEvent = async (
 
   assertCanManageProduct(product.created_by.toString(), userId, userRole);
 
+  if (event.eventType === 'STATUS_UPDATE') {
+    throw new BadRequestError(
+      'Sự kiện chuyển trạng thái chỉ lưu off-chain; smart contract hiện tại không hỗ trợ ghi loại sự kiện này.'
+    );
+  }
+
   if (!['failed', 'skipped'].includes(event.onChainStatus)) {
     throw new BadRequestError(
       'Chỉ có thể ghi lại sự kiện đang ở trạng thái failed hoặc skipped'
@@ -414,16 +461,14 @@ export const retryTraceEvent = async (
   const coreData = buildCoreData(lockedEvent);
 
   try {
-    if (lockedEvent.eventType === 'STATUS_UPDATE') {
-      throw new BadRequestError(
-        'Sự kiện chuyển trạng thái chỉ lưu off-chain; smart contract hiện tại không hỗ trợ ghi loại sự kiện này.'
-      );
-    }
-
     await assertContractDeployed();
-    const existsOnChain = await batchExistsOnChain(lockedEvent.batchId);
-    if (!existsOnChain) {
-      await createBatchOnChain(lockedEvent.batchId);
+    const batchResult = await ensureBatchOnChain(lockedEvent.batchId);
+    if (batchResult.created || !product.onChainBatchId) {
+      const productUpdate: Record<string, unknown> = { onChainBatchId: lockedEvent.batchId };
+      if (batchResult.txHash) {
+        productUpdate.batchTxHash = batchResult.txHash;
+      }
+      await Product.updateOne({ _id: product._id }, { $set: productUpdate });
     }
 
     const chainResult = await recordActionOnChain(

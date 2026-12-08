@@ -8,7 +8,9 @@ let contract: ethers.Contract;
 
 const getProvider = (): ethers.JsonRpcProvider => {
   if (!provider) {
-    provider = new ethers.JsonRpcProvider(env.BLOCKCHAIN_RPC_URL);
+    provider = new ethers.JsonRpcProvider(env.BLOCKCHAIN_RPC_URL, undefined, {
+      cacheTimeout: -1,
+    });
   }
   return provider;
 };

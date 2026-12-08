@@ -18,15 +18,15 @@ export const deleteOrganization = async (req: Request, res: Response) => {
   res.status(StatusCodes.OK).json({ msg: 'Đã xóa tổ chức' });
 };
 export const getRecords = async (req: Request, res: Response) => {
-  const records = await service.getRecords(req.query);
+  const records = await service.getRecords(req.query, req.user?.role);
   res.status(StatusCodes.OK).json({ records, count: records.length });
 };
 export const getRecordsByProduct = async (req: Request, res: Response) => {
-  const records = await service.getRecordsByProduct(req.params.productId);
+  const records = await service.getRecordsByProduct(req.params.productId, req.user?.role);
   res.status(StatusCodes.OK).json({ records, count: records.length });
 };
 export const getProductLineage = async (req: Request, res: Response) => {
-  const lineage = await service.getProductLineage(req.params.productId);
+  const lineage = await service.getProductLineage(req.params.productId, req.user?.role);
   res.status(StatusCodes.OK).json(lineage);
 };
 export const createRecord = async (req: Request, res: Response) => {

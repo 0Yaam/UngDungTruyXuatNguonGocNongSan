@@ -2,20 +2,31 @@ import { spawn } from 'child_process';
 import env from '../config/env';
 import { ICamera } from '../models/Camera';
 import { BadRequestError } from '../utils/errors';
+import { redactUrlCredentials } from '../utils/urlValidation';
+import { assertSafeCameraTarget } from './camera.service';
 
 const withCredentials = (value: string, username?: string, password?: string) => {
   if (!username) return value;
-  const url = new URL(value);
-  url.username = username;
-  url.password = password || '';
-  return url.toString();
+  try {
+    const url = new URL(value);
+    url.username = username;
+    url.password = password || '';
+    return url.toString();
+  } catch {
+    return value;
+  }
 };
 
 export const resolveCameraFrameInputs = (camera: ICamera) => {
+  const isMediaMtx = !camera.source_type || camera.source_type === 'mediamtx';
   const inputs = [
     camera.source_url ? withCredentials(camera.source_url, camera.username, camera.password) : '',
-    camera.stream_path ? `${env.MEDIA_INTERNAL_RTSP_BASE.replace(/\/$/, '')}/${camera.stream_path}` : '',
-    camera.playback_url && !camera.playback_url.startsWith('phone://') ? camera.playback_url : '',
+    isMediaMtx && camera.stream_path
+      ? `${env.MEDIA_INTERNAL_RTSP_BASE.replace(/\/$/, '')}/${camera.stream_path}`
+      : '',
+    camera.playback_url && !camera.playback_url.toLowerCase().startsWith('phone://')
+      ? camera.playback_url
+      : '',
   ].filter(Boolean);
 
   return [...new Set(inputs)];
@@ -32,15 +43,31 @@ export const resolveCameraFrameInput = (camera: ICamera) => {
   return input;
 };
 
+const isTrustedInternalRtspInput = (input: string, camera: ICamera): boolean => {
+  const isMediaMtx = !camera.source_type || camera.source_type === 'mediamtx';
+  if (!isMediaMtx || !camera.stream_path) return false;
+  const expected = `${env.MEDIA_INTERNAL_RTSP_BASE.replace(/\/$/, '')}/${camera.stream_path}`;
+  return input === expected;
+};
+
 const captureInput = (input: string): Promise<Buffer> =>
   new Promise((resolve, reject) => {
-    const transportArgs = input.startsWith('rtsp:') || input.startsWith('rtsps:')
-      ? ['-rtsp_transport', 'tcp']
-      : [];
+    if (!input || input.startsWith('-')) {
+      reject(new BadRequestError('URL camera không hợp lệ', 'INVALID_CAMERA_URL'));
+      return;
+    }
+    const lower = input.toLowerCase();
+    const isRtsp = lower.startsWith('rtsp:') || lower.startsWith('rtsps:');
+    const isHttp = lower.startsWith('http:') || lower.startsWith('https:');
+    const protocolArgs = isRtsp
+      ? ['-protocol_whitelist', 'rtsp,rtsps,rtp,tcp,udp,tls,crypto', '-rtsp_transport', 'tcp']
+      : isHttp
+        ? ['-protocol_whitelist', 'http,https,tcp,tls,crypto,hls', '-max_redirects', '0']
+        : [];
     const ffmpeg = spawn(env.FFMPEG_PATH, [
       '-hide_banner',
       '-loglevel', 'error',
-      ...transportArgs,
+      ...protocolArgs,
       '-i', input,
       '-frames:v', '1',
       '-f', 'image2pipe',
@@ -85,7 +112,7 @@ const captureInput = (input: string): Promise<Buffer> =>
         }
         const frame = Buffer.concat(chunks);
         if (code !== 0 || !frame.length) {
-          const detail = stderr.trim().slice(0, 240);
+          const detail = redactUrlCredentials(stderr.trim()).slice(0, 240);
           reject(new BadRequestError(
             `Không thể lấy frame từ camera${detail ? `: ${detail}` : '.'}`,
             'CAMERA_FRAME_CAPTURE_FAILED'
@@ -104,6 +131,9 @@ export const captureFrameWithFfmpeg = async (camera: ICamera): Promise<Buffer> =
   let lastError: unknown;
   for (const input of inputs) {
     try {
+      if (!isTrustedInternalRtspInput(input, camera)) {
+        await assertSafeCameraTarget(input, ['rtsp:', 'rtsps:', 'http:', 'https:'], 'URL camera');
+      }
       return await captureInput(input);
     } catch (error) {
       lastError = error;

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import * as controller from '../controllers/camera.controller';
 import { authenticate, authorize } from '../middlewares/auth.middleware';
+import { auditCreate, auditDelete, auditUpdate } from '../middlewares/audit.middleware';
 import { DISEASE_IMAGE_MIMETYPES, MAX_IMAGE_FILE_SIZE } from '../config/upload';
 import { BadRequestError } from '../utils/errors';
 
@@ -20,11 +21,15 @@ router.use(authenticate);
 router.use(authorize('admin', 'manager', 'farmer'));
 router.get('/tasks', controller.getTasks);
 router.get('/', controller.getAll);
-router.post('/', controller.create);
+router.post(
+  '/',
+  auditCreate('Camera', (_req, body: any) => body?.camera?._id?.toString()),
+  controller.create
+);
 router.get('/:id', controller.getOne);
-router.patch('/:id', controller.update);
-router.delete('/:id', controller.remove);
-router.post('/:id/rotate-key', controller.rotateKey);
+router.patch('/:id', auditUpdate('Camera'), controller.update);
+router.delete('/:id', auditDelete('Camera'), controller.remove);
+router.post('/:id/rotate-key', auditUpdate('Camera'), controller.rotateKey);
 router.get('/:id/task-runs', controller.getTaskRuns);
 router.post('/:id/tasks/:taskKey/preview', frameUpload.single('image'), controller.previewTask);
 router.post('/:id/tasks/:taskKey/run', frameUpload.single('image'), controller.runTask);

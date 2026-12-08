@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import Product, { ILiveCamera } from '../models/Product';
 import TraceEvent from '../models/TraceEvent';
 import FarmingArea from '../models/FarmingArea';
@@ -5,11 +6,16 @@ import InventoryTransaction from '../models/InventoryTransaction';
 import QualityInspection from '../models/QualityInspection';
 import DiseaseDetection from '../models/DiseaseDetection';
 import SupplyChainRecord from '../models/SupplyChainRecord';
+import Camera from '../models/Camera';
+import Certification from '../models/Certification';
 import env from '../config/env';
 import { BadRequestError, NotFoundError, UnauthorizedError } from '../utils/errors';
+import { sanitizeMediaItems, validateSafeDocumentUrl, validateSafeStreamUrl } from '../utils/urlValidation';
 import generateQR from '../utils/qrcode';
 import { createBatchOnChain } from './blockchain';
+import { syncExpiredCertificationStatuses } from './certification.service';
 import { notifyProductStatusChanged } from './notification.service';
+import { recallProduct } from './inventory.service';
 
 const isBlockchainConfigured = () =>
   !!(env.CONTRACT_ADDRESS && env.BLOCKCHAIN_PRIVATE_KEY);
@@ -54,12 +60,63 @@ const makeBatchPrefix = (value: string) => {
   return (normalized || 'LO').slice(0, 4).padEnd(4, 'X');
 };
 
-const generateBatchCode = async (name: string, category: string) => {
+const reservedBatchSequences = new Map<string, number>();
+
+export const generateBatchCode = async (name: string, category: string, attempt = 0) => {
   const year = new Date().getFullYear();
   const prefix = makeBatchPrefix(category || name);
-  const pattern = new RegExp(`^${prefix}-${year}-`);
-  const count = await Product.countDocuments({ batch_code: pattern });
-  return `${prefix}-${year}-${(count + 1).toString().padStart(4, '0')}`;
+  const scopeKey = `${prefix}-${year}`;
+  const pattern = new RegExp(`^${prefix}-${year}-(\\d+)$`);
+  const existing = await Product.find({ batch_code: pattern })
+    .select('batch_code')
+    .sort({ batch_code: -1 })
+    .limit(20)
+    .lean();
+
+  let maxSeq = reservedBatchSequences.get(scopeKey) || 0;
+  for (const item of existing) {
+    const match = item.batch_code?.match(pattern);
+    if (match) {
+      const seq = Number.parseInt(match[1], 10);
+      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    }
+  }
+
+  const nextSeq = maxSeq + 1;
+  reservedBatchSequences.set(scopeKey, nextSeq);
+
+  const baseCandidate = `${prefix}-${year}-${nextSeq.toString().padStart(4, '0')}`;
+  if (attempt === 0) {
+    const collision = await Product.exists({ batch_code: baseCandidate });
+    if (!collision) return baseCandidate;
+  }
+
+  const suffix = randomBytes(2).toString('hex').toUpperCase();
+  return `${baseCandidate}-${suffix}`;
+};
+
+const isDuplicateBatchCodeError = (error: any) =>
+  error?.code === 11000 &&
+  (Boolean(error?.keyPattern?.batch_code) || String(error?.message || '').includes('batch_code'));
+
+export const createProductWithUniqueBatchCode = async <T extends Record<string, unknown>>(
+  name: string,
+  category: string,
+  buildPayload: (batchCode: string) => T
+) => {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const batchCode = await generateBatchCode(name, category, attempt);
+    try {
+      return await Product.create(buildPayload(batchCode));
+    } catch (error) {
+      if (!isDuplicateBatchCodeError(error) || attempt === 4) {
+        throw error;
+      }
+      lastError = error;
+    }
+  }
+  throw lastError;
 };
 
 const assertFarmingAreaAccess = async (
@@ -79,6 +136,34 @@ const assertFarmingAreaAccess = async (
   }
 
   return farmingArea;
+};
+
+export const sanitizeLiveCameras = (liveCameras: ILiveCamera[]): ILiveCamera[] => {
+  if (!Array.isArray(liveCameras)) {
+    throw new BadRequestError('Danh sách camera không hợp lệ');
+  }
+  return liveCameras.map((camera) => {
+    const name = camera?.name?.trim() || '';
+    const streamUrlRaw = camera?.stream_url?.trim() || '';
+    if (!name || !streamUrlRaw) {
+      throw new BadRequestError('Mỗi camera cần có tên và URL live stream');
+    }
+    const stream_url = validateSafeStreamUrl(
+      streamUrlRaw,
+      'URL live stream phải dùng http://, https:// hoặc phone://'
+    );
+    const thumbnail = validateSafeDocumentUrl(
+      camera.thumbnail,
+      'Đường dẫn ảnh thu nhỏ camera không hợp lệ'
+    );
+    return {
+      name,
+      stream_url,
+      location: camera.location?.trim() || '',
+      is_active: camera.is_active !== false,
+      ...(thumbnail ? { thumbnail } : {}),
+    };
+  });
 };
 
 const pickProductUpdate = (
@@ -114,15 +199,20 @@ const pickProductUpdate = (
   return allowed;
 };
 
-export const getAllProducts = async () => {
-  return Product.find(activeProductQuery)
+export const getAllProducts = async (userRole?: string) => {
+  await syncExpiredCertificationStatuses();
+  const query: Record<string, unknown> =
+    userRole === 'consumer'
+      ? { ...activeProductQuery, status: { $ne: 'draft' } }
+      : activeProductQuery;
+  return Product.find(query)
     .populate('created_by', 'first_name last_name email')
     .populate({
       path: 'farming_area',
-      select: 'name address area_size coordinates',
+      select: 'name address area_size coordinates status',
       populate: {
         path: 'certifications',
-        select: 'name type certificate_number status expiry_date issuing_authority'
+        select: 'name type certificate_number status expiry_date issuing_authority document_url'
       }
     });
 };
@@ -131,10 +221,12 @@ export const getProductsForUser = async (userId: string, userRole: string) => {
   const query =
     userRole === 'farmer'
       ? { ...activeProductQuery, created_by: userId }
-      : activeProductQuery;
+      : userRole === 'consumer'
+        ? { ...activeProductQuery, status: { $ne: 'draft' } }
+        : activeProductQuery;
   const products = await Product.find(query)
     .populate('created_by', 'first_name last_name email')
-    .populate('farming_area', 'name address area_size')
+    .populate('farming_area', 'name address area_size status')
     .lean();
 
   const productIds = products.map((product) => product._id);
@@ -160,16 +252,21 @@ export const getProductsForUser = async (userId: string, userRole: string) => {
   }));
 };
 
-export const getProductById = async (productId: string) => {
-  const product = await Product.findOne({ _id: productId, ...activeProductQuery })
+export const getProductById = async (productId: string, userRole?: string) => {
+  await syncExpiredCertificationStatuses();
+  const query: Record<string, unknown> =
+    userRole === 'consumer'
+      ? { _id: productId, ...activeProductQuery, status: { $ne: 'draft' } }
+      : { _id: productId, ...activeProductQuery };
+  const product = await Product.findOne(query)
     .populate('created_by', 'first_name last_name email')
     .populate({
       path: 'farming_area',
-      select: 'name address area_size coordinates owner',
+      select: 'name address area_size coordinates status owner',
       populate: [
         {
           path: 'certifications',
-          select: 'name type certificate_number status expiry_date issuing_authority scope'
+          select: 'name type certificate_number status expiry_date issuing_authority scope document_url'
         },
         {
           path: 'owner',
@@ -211,8 +308,21 @@ export const createProduct = async (
   userId: string,
   userRole: string
 ) => {
-  if (!data.name || !data.category || !data.type || !data.description) {
+  const name = typeof data.name === 'string' ? data.name.trim() : '';
+  const category = typeof data.category === 'string' ? data.category.trim() : '';
+  const description = typeof data.description === 'string' ? data.description.trim() : '';
+  if (!name || !category || !data.type || !description) {
     throw new BadRequestError('Vui lòng điền đầy đủ thông tin sản phẩm');
+  }
+  if (data.unit !== undefined && data.unit !== null && typeof data.unit !== 'string') {
+    throw new BadRequestError('Đơn vị tính không hợp lệ');
+  }
+  if (
+    data.cultivation_time !== undefined &&
+    data.cultivation_time !== null &&
+    typeof data.cultivation_time !== 'string'
+  ) {
+    throw new BadRequestError('Thời gian canh tác không hợp lệ');
   }
   if (!data.farming_area) {
     throw new BadRequestError('Vui lòng chọn vùng trồng từ danh sách có sẵn');
@@ -237,18 +347,43 @@ export const createProduct = async (
   if (!Number.isFinite(currentQuantity) || currentQuantity < 0) {
     throw new BadRequestError('Số lượng tồn không hợp lệ');
   }
+  if (
+    data.initial_quantity !== undefined &&
+    data.current_quantity !== undefined &&
+    currentQuantity > initialQuantity
+  ) {
+    throw new BadRequestError('Số lượng tồn hiện tại không được vượt quá số lượng ban đầu');
+  }
 
-  const batchCode = await generateBatchCode(data.name, data.category);
+  const sanitizedImages = Array.isArray(data.images)
+    ? sanitizeMediaItems(data.images, 'Đường dẫn ảnh sản phẩm không hợp lệ')
+    : [];
 
-  const product = await Product.create({ 
-    ...data, 
-    batch_code: batchCode,
-    origin: origin || 'Việt Nam',
-    initial_quantity: initialQuantity,
-    current_quantity: currentQuantity,
-    unit: data.unit?.trim() || 'kg',
-    created_by: userId 
-  });
+  const sanitizedCameras = Array.isArray(data.live_cameras)
+    ? sanitizeLiveCameras(data.live_cameras)
+    : [];
+
+  const product = await createProductWithUniqueBatchCode(
+    name,
+    category,
+    (batchCode) => ({
+      name,
+      category,
+      type: data.type,
+      description,
+      cultivation_time: typeof data.cultivation_time === 'string' ? data.cultivation_time.trim() : undefined,
+      images: sanitizedImages,
+      live_cameras: sanitizedCameras,
+      farming_area: data.farming_area,
+      batch_code: batchCode,
+      origin: origin || 'Việt Nam',
+      initial_quantity: initialQuantity,
+      current_quantity: currentQuantity,
+      unit: typeof data.unit === 'string' && data.unit.trim() ? data.unit.trim() : 'kg',
+      status: 'draft',
+      created_by: userId,
+    })
+  );
   const batchId = product._id.toString();
   let batchTxHash = '';
 
@@ -286,10 +421,10 @@ export const createProduct = async (
   // Populate farming_area for response
   await product.populate({
     path: 'farming_area',
-    select: 'name address area_size',
+    select: 'name address area_size status',
     populate: {
       path: 'certifications',
-      select: 'name type certificate_number status'
+      select: 'name type certificate_number status document_url'
     }
   });
 
@@ -326,6 +461,9 @@ export const updateProduct = async (
     throw new UnauthorizedError('Bạn chỉ được chỉnh sửa lô do mình quản lý');
   }
 
+  if ('farming_area' in data && !data.farming_area) {
+    throw new BadRequestError('Vui lòng chọn vùng trồng từ danh sách có sẵn');
+  }
   const farmingArea = await assertFarmingAreaAccess(data.farming_area, userId, userRole);
 
   if (
@@ -343,15 +481,53 @@ export const updateProduct = async (
       'Vui lòng dùng chức năng chuyển trạng thái để hệ thống ghi nhận lý do và lịch sử'
     );
   }
-  
+
   const safeData = pickProductUpdate(data);
+  if ('name' in safeData) {
+    const trimmedName = typeof safeData.name === 'string' ? safeData.name.trim() : '';
+    if (!trimmedName) throw new BadRequestError('Vui lòng nhập tên sản phẩm');
+    safeData.name = trimmedName;
+  }
+  if ('category' in safeData) {
+    const trimmedCategory = typeof safeData.category === 'string' ? safeData.category.trim() : '';
+    if (!trimmedCategory) throw new BadRequestError('Vui lòng nhập danh mục');
+    safeData.category = trimmedCategory;
+  }
+  if ('description' in safeData) {
+    const trimmedDesc = typeof safeData.description === 'string' ? safeData.description.trim() : '';
+    if (!trimmedDesc) throw new BadRequestError('Vui lòng nhập mô tả');
+    safeData.description = trimmedDesc;
+  }
+  if ('cultivation_time' in safeData && typeof safeData.cultivation_time === 'string') {
+    safeData.cultivation_time = safeData.cultivation_time.trim();
+  }
+  if ('images' in safeData && safeData.images !== undefined) {
+    safeData.images = sanitizeMediaItems(safeData.images, 'Đường dẫn ảnh sản phẩm không hợp lệ');
+  }
+  if ('live_cameras' in safeData && safeData.live_cameras !== undefined) {
+    safeData.live_cameras = sanitizeLiveCameras(safeData.live_cameras as ILiveCamera[]);
+  }
   if (farmingArea) {
     safeData.origin = farmingArea.address;
   }
-  const product = await Product.findOneAndUpdate({ _id: productId, ...activeProductQuery }, safeData, {
-    new: true,
-    runValidators: true,
-  });
+  await syncExpiredCertificationStatuses();
+  const product = await Product.findOneAndUpdate(
+    { _id: productId, ...activeProductQuery },
+    safeData,
+    {
+      new: true,
+      runValidators: true,
+    }
+  )
+    .populate('created_by', 'first_name last_name email')
+    .populate({
+      path: 'farming_area',
+      select: 'name address area_size coordinates status',
+      populate: {
+        path: 'certifications',
+        select: 'name type certificate_number status expiry_date issuing_authority document_url',
+      },
+    });
 
   if (!product) {
     throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
@@ -399,21 +575,52 @@ export const updateProductStatus = async (
     );
   }
 
-  const reason = data.reason?.trim() || '';
-  const note = data.note?.trim() || '';
+  if (data.reason !== undefined && data.reason !== null && typeof data.reason !== 'string') {
+    throw new BadRequestError('Lý do chuyển trạng thái không hợp lệ');
+  }
+  if (data.note !== undefined && data.note !== null && typeof data.note !== 'string') {
+    throw new BadRequestError('Ghi chú chuyển trạng thái không hợp lệ');
+  }
+  const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
+  const note = typeof data.note === 'string' ? data.note.trim() : '';
   if (!reason) {
     throw new BadRequestError('Vui lòng nhập lý do chuyển trạng thái');
+  }
+  if (reason.length > 3000) {
+    throw new BadRequestError('Lý do chuyển trạng thái không được vượt quá 3000 ký tự');
+  }
+  if (note.length > 1000) {
+    throw new BadRequestError('Ghi chú chuyển trạng thái không được vượt quá 1000 ký tự');
   }
   if (nextStatus === 'recalled' && reason.length < 10) {
     throw new BadRequestError('Lý do thu hồi cần rõ ràng hơn');
   }
 
-  product.status = nextStatus;
-  await product.save();
+  if (nextStatus === 'recalled') {
+    const recalled = await recallProduct(
+      productId,
+      {
+        reason,
+        note: note || undefined,
+      },
+      userId,
+      userRole
+    );
+    return recalled.product.populate('farming_area', 'name address area_size status');
+  }
+
+  const updated = await Product.findOneAndUpdate(
+    { _id: product._id, ...activeProductQuery, status: currentStatus },
+    { $set: { status: nextStatus } },
+    { new: true }
+  );
+  if (!updated) {
+    throw new BadRequestError('Trạng thái lô hàng vừa thay đổi, vui lòng thử lại');
+  }
 
   await TraceEvent.create({
-    product: product._id,
-    batchId: product._id.toString(),
+    product: updated._id,
+    batchId: updated._id.toString(),
     eventType: 'STATUS_UPDATE',
     description: `Chuyển trạng thái từ "${statusLabels[currentStatus]}" sang "${statusLabels[nextStatus]}": ${reason}`,
     details: {
@@ -430,8 +637,8 @@ export const updateProductStatus = async (
   });
 
   notifyProductStatusChanged(
-    product.created_by.toString(),
-    product.name,
+    updated.created_by.toString(),
+    updated.name,
     currentStatus,
     nextStatus,
     productId
@@ -439,7 +646,7 @@ export const updateProductStatus = async (
     console.error('Failed to send product status notification:', err.message);
   });
 
-  return product.populate('farming_area', 'name address area_size');
+  return updated.populate('farming_area', 'name address area_size status');
 };
 
 export const updateProductCameras = async (
@@ -457,23 +664,16 @@ export const updateProductCameras = async (
     throw new UnauthorizedError('Bạn không có quyền quản lý camera của lô này');
   }
 
-  const invalid = liveCameras.find(
-    (camera) => !camera.name?.trim() || !camera.stream_url?.trim()
+  const sanitized = sanitizeLiveCameras(liveCameras);
+  const updated = await Product.findOneAndUpdate(
+    { _id: product._id, ...activeProductQuery },
+    { $set: { live_cameras: sanitized } },
+    { new: true, runValidators: true }
   );
-  if (invalid) {
-    throw new BadRequestError('Mỗi camera cần có tên và URL live stream');
+  if (!updated) {
+    throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
-
-  product.live_cameras = liveCameras.map((camera) => ({
-    name: camera.name.trim(),
-    stream_url: camera.stream_url.trim(),
-    location: camera.location?.trim() || '',
-    is_active: camera.is_active !== false,
-    thumbnail: camera.thumbnail,
-  }));
-
-  await product.save();
-  return product;
+  return updated;
 };
 
 export const deleteProduct = async (productId: string, userId: string) => {
@@ -484,14 +684,13 @@ export const deleteProduct = async (productId: string, userId: string) => {
         isDeleted: true,
         deletedAt: new Date(),
         deleted_by: userId,
-        status: 'completed',
       },
     },
     { new: true }
   );
 
   if (!product) {
-    throw new NotFoundError(`Kh?ng t?m th?y s?n ph?m ${productId}`);
+    throw new NotFoundError(`Không tìm thấy sản phẩm ${productId}`);
   }
 
   return product;
@@ -528,6 +727,9 @@ export const permanentlyDeleteProduct = async (productId: string) => {
     diseaseDetectionCount,
     supplyChainRecordCount,
     inventoryTransactionCount,
+    cameraCount,
+    certificationCount,
+    derivedProductCount,
   ] = await Promise.all([
     TraceEvent.countDocuments({ product: productId }),
     QualityInspection.countDocuments({ product: productId }),
@@ -538,6 +740,11 @@ export const permanentlyDeleteProduct = async (productId: string) => {
     InventoryTransaction.countDocuments({
       $or: [{ product: productId }, { related_products: productId }],
     }),
+    Camera.countDocuments({ product: productId }),
+    Certification.countDocuments({ products: productId }),
+    Product.countDocuments({
+      $or: [{ parent_product: productId }, { source_products: productId }],
+    }),
   ]);
 
   const totalRelated =
@@ -545,7 +752,10 @@ export const permanentlyDeleteProduct = async (productId: string) => {
     qualityInspectionCount +
     diseaseDetectionCount +
     supplyChainRecordCount +
-    inventoryTransactionCount;
+    inventoryTransactionCount +
+    cameraCount +
+    certificationCount +
+    derivedProductCount;
 
   if (totalRelated > 0 || product.onChainBatchId) {
     throw new BadRequestError(

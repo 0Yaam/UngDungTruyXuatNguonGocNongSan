@@ -13,6 +13,8 @@ export type AuditEntity =
   | 'TraceEvent'
   | 'User'
   | 'FarmingArea'
+  | 'Certification'
+  | 'Camera'
   | 'QualityInspection'
   | 'DiseaseDetection'
   | 'SupplyChainOrganization'
@@ -45,7 +47,7 @@ const auditLogSchema = new Schema<IAuditLog>(
     entity: {
       type: String,
       required: [true, 'Entity is required'],
-      enum: ['Product', 'TraceEvent', 'User', 'FarmingArea', 'QualityInspection', 'DiseaseDetection', 'SupplyChainOrganization', 'SupplyChainRecord', 'InventoryTransaction'],
+      enum: ['Product', 'TraceEvent', 'User', 'FarmingArea', 'Certification', 'Camera', 'QualityInspection', 'DiseaseDetection', 'SupplyChainOrganization', 'SupplyChainRecord', 'InventoryTransaction'],
     },
     entityId: {
       type: String,

@@ -21,27 +21,28 @@ const userSchema = new Schema<IUser>(
   {
     first_name: {
       type: String,
-      required: [true, 'Vui l?ng nh?p h?'],
+      required: [true, 'Vui lòng nhập họ'],
       trim: true,
       maxlength: 100,
     },
     last_name: {
       type: String,
-      required: [true, 'Vui l?ng nh?p t?n'],
+      required: [true, 'Vui lòng nhập tên'],
       trim: true,
       maxlength: 100,
     },
     email: {
       type: String,
-      required: [true, 'Vui l?ng nh?p email'],
+      required: [true, 'Vui lòng nhập email'],
       unique: true,
       lowercase: true,
-      validate: [validator.isEmail, 'Email kh?ng h?p l?'],
+      validate: [validator.isEmail, 'Email không hợp lệ'],
     },
     password: {
       type: String,
-      required: [true, 'Vui l?ng nh?p m?t kh?u'],
-      minlength: [6, 'M?t kh?u t?i thi?u 6 k? t?'],
+      required: [true, 'Vui lòng nhập mật khẩu'],
+      minlength: [6, 'Mật khẩu tối thiểu 6 ký tự'],
+      select: false,
     },
     avatar: {
       type: String,
@@ -66,9 +67,11 @@ const userSchema = new Schema<IUser>(
     },
     resetPasswordToken: {
       type: String,
+      select: false,
     },
     resetPasswordExpires: {
       type: Date,
+      select: false,
     },
   },
   { timestamps: true }

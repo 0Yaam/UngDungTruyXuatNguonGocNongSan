@@ -86,7 +86,8 @@ const DISEASE_NAMES: Array<[string, string]> = [
 
 let runtimePromise: Promise<DetectorRuntime> | null = null;
 
-const normalize = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const normalize = (value: string) =>
+  value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/g, 'd').toLowerCase();
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 const slug = (value: string) => normalize(value).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
 
@@ -138,15 +139,18 @@ const requireRuntime = () => {
 };
 
 const preprocess = async (source: string | Buffer, size: number) => {
-  const metadata = await sharp(source, { failOn: 'error' }).metadata();
-  if (!metadata.width || !metadata.height) throw new Error('Không đọc được kích thước frame');
-  const scale = Math.min(size / metadata.width, size / metadata.height);
-  const renderedWidth = Math.round(metadata.width * scale);
-  const renderedHeight = Math.round(metadata.height * scale);
+  const rotated = await sharp(source, { failOn: 'error' })
+    .rotate()
+    .toBuffer({ resolveWithObject: true });
+  const sourceWidth = rotated.info.width;
+  const sourceHeight = rotated.info.height;
+  if (!sourceWidth || !sourceHeight) throw new Error('Không đọc được kích thước frame');
+  const scale = Math.min(size / sourceWidth, size / sourceHeight);
+  const renderedWidth = Math.round(sourceWidth * scale);
+  const renderedHeight = Math.round(sourceHeight * scale);
   const padX = Math.floor((size - renderedWidth) / 2);
   const padY = Math.floor((size - renderedHeight) / 2);
-  const { data } = await sharp(source, { failOn: 'error' })
-    .rotate()
+  const { data } = await sharp(rotated.data)
     .resize(size, size, { fit: 'contain', background: { r: 114, g: 114, b: 114 } })
     .removeAlpha()
     .raw()
@@ -160,7 +164,7 @@ const preprocess = async (source: string | Buffer, size: number) => {
   }
   return {
     tensor: new ort.Tensor('float32', tensorData, [1, 3, size, size]),
-    transform: { sourceWidth: metadata.width, sourceHeight: metadata.height, scale, padX, padY },
+    transform: { sourceWidth, sourceHeight, scale, padX, padY },
   };
 };
 

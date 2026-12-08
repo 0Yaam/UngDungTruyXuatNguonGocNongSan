@@ -6,12 +6,12 @@ import {
   verifyTraceEvent,
   retryTraceEvent,
 } from '../controllers/traceEvent.controller';
-import { authenticate, authorize } from '../middlewares/auth.middleware';
+import { authenticate, authorize, optionalAuthenticate } from '../middlewares/auth.middleware';
 import { auditCreate, auditMiddleware } from '../middlewares/audit.middleware';
 
 const router = Router();
 
-router.get('/verify/:eventId', verifyTraceEvent);
+router.get('/verify/:eventId', optionalAuthenticate, verifyTraceEvent);
 
 router.use(authenticate);
 router.get('/events/product/:productId', getEventsByProduct);

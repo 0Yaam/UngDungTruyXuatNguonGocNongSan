@@ -41,7 +41,7 @@ const productSchema = new Schema<IProduct>(
   {
     name: {
       type: String,
-      required: [true, 'Vui l?ng nh?p t?n s?n ph?m'],
+      required: [true, 'Vui lòng nhập tên sản phẩm'],
       trim: true,
       maxlength: 200,
     },
@@ -55,24 +55,24 @@ const productSchema = new Schema<IProduct>(
     },
     category: {
       type: String,
-      required: [true, 'Vui l?ng nh?p danh m?c'],
+      required: [true, 'Vui lòng nhập danh mục'],
       trim: true,
     },
     type: {
       type: String,
-      required: [true, 'Vui l?ng ch?n lo?i s?n ph?m'],
+      required: [true, 'Vui lòng chọn loại sản phẩm'],
       enum: {
         values: ['Plant', 'Animal'],
-        message: '{VALUE} kh?ng h?p l?',
+        message: '{VALUE} không hợp lệ',
       },
     },
     description: {
       type: String,
-      required: [true, 'Vui l?ng nh?p m? t?'],
+      required: [true, 'Vui lòng nhập mô tả'],
     },
     origin: {
       type: String,
-      default: 'Vi?t Nam',
+      default: 'Việt Nam',
     },
     cultivation_time: {
       type: String,
@@ -177,5 +177,13 @@ const productSchema = new Schema<IProduct>(
   },
   { timestamps: true }
 );
+
+productSchema.index({
+  name: 'text',
+  category: 'text',
+  description: 'text',
+  origin: 'text',
+  batch_code: 'text',
+});
 
 export default model<IProduct>('Product', productSchema);

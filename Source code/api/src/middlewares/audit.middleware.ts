@@ -5,6 +5,9 @@ import {
   getIpAddress,
   getUserAgent,
 } from '../services/auditLog.service';
+import { redactUrlCredentials } from '../utils/urlValidation';
+
+export { redactUrlCredentials };
 
 export interface AuditOptions {
   action: AuditAction;
@@ -66,6 +69,35 @@ export const auditMiddleware = (options: AuditOptions) => {
   };
 };
 
+const SENSITIVE_AUDIT_KEYS = new Set([
+  'password',
+  'oldPassword',
+  'newPassword',
+  'token',
+  'ingest_key',
+  'ingest_key_hash',
+  'resetPasswordToken',
+  'username',
+]);
+
+const sanitizeAuditValue = (value: unknown): unknown => {
+  if (typeof value === 'string') return redactUrlCredentials(value);
+  if (Array.isArray(value)) return value.map(sanitizeAuditValue);
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = SENSITIVE_AUDIT_KEYS.has(key) ? '[REDACTED]' : sanitizeAuditValue(item);
+    }
+    return out;
+  }
+  return value;
+};
+
+export const sanitizeAuditPayload = (value: unknown): Record<string, unknown> | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  return sanitizeAuditValue(value) as Record<string, unknown>;
+};
+
 /**
  * Helper to create a simple audit middleware for CREATE actions
  */
@@ -77,8 +109,8 @@ export const auditCreate = (
     action: 'CREATE',
     entity,
     getEntityId,
-    getChanges: (req, resBody) => ({
-      after: req.body,
+    getChanges: (req) => ({
+      after: sanitizeAuditPayload(req.body),
     }),
   });
 };
@@ -91,7 +123,7 @@ export const auditUpdate = (entity: AuditEntity) => {
     action: 'UPDATE',
     entity,
     getChanges: (req) => ({
-      after: req.body,
+      after: sanitizeAuditPayload(req.body),
     }),
   });
 };

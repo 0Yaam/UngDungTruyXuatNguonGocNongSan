@@ -38,29 +38,51 @@ interface QueuedFrame {
   image: Buffer;
 }
 
+interface DeviceMetadata {
+  id?: string;
+  name?: string;
+  platform?: string;
+  appVersion?: string;
+}
+
 interface SessionState {
   socket: WebSocket;
   user: AuthenticatedUser;
   sessionId: string;
   productId?: string;
   crop?: Awaited<ReturnType<typeof resolveSupportedCrop>>;
-  device?: {
-    id?: string;
-    name?: string;
-    platform?: string;
-    appVersion?: string;
-  };
+  device?: DeviceMetadata;
   processing: boolean;
   queued?: QueuedFrame;
   recent: PlantDiseaseInferenceResult[];
   lastPersisted: Map<string, number>;
+  startSequence: number;
+  sessionGeneration: number;
   closed: boolean;
 }
 
+interface LiveProductRecord {
+  _id: { toString(): string };
+  name: string;
+  category?: string;
+  type: string;
+  created_by: { toString(): string };
+}
+
+export interface LiveDiseaseStreamDeps {
+  authenticate?: (request: IncomingMessage) => Promise<AuthenticatedUser>;
+  findProduct?: (productId: string) => Promise<LiveProductRecord | null>;
+  resolveSupportedCrop?: typeof resolveSupportedCrop;
+  inferPlantDisease?: typeof inferPlantDisease;
+  createDetection?: (payload: Record<string, unknown>) => Promise<unknown>;
+  smoothingWindow?: number;
+  cooldownMs?: number;
+  maxConnections?: number;
+}
+
 const INTERNAL_ROLES = new Set(['admin', 'manager', 'farmer']);
+const OBJECT_ID_PATTERN = /^[a-fA-F0-9]{24}$/;
 const DATA_URL = /^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\r\n]+)$/;
-let activeInferenceCount = 0;
-const readySessions: SessionState[] = [];
 
 const send = (socket: WebSocket, message: unknown) => {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -127,158 +149,347 @@ export const shouldPersistLiveEvent = (
   return true;
 };
 
-const authenticate = async (request: IncomingMessage): Promise<AuthenticatedUser> => {
+const defaultAuthenticate = async (request: IncomingMessage): Promise<AuthenticatedUser> => {
   const token = parseToken(request);
   if (!token) throw new Error('Authentication token is required');
   const payload = verifyJWT(token);
-  if (!payload?.userId || !INTERNAL_ROLES.has(payload.role)) throw new Error('Forbidden');
-  const user = await User.findById(payload.userId).select('isActive').lean();
+  if (!payload?.userId) throw new Error('Forbidden');
+  const user = await User.findById(payload.userId).select('isActive role').lean();
   if (!user || user.isActive === false) throw new Error('Account is unavailable');
-  return { userId: payload.userId, role: payload.role };
+  if (!INTERNAL_ROLES.has(user.role)) throw new Error('Forbidden');
+  return { userId: payload.userId, role: user.role };
 };
 
-const startSession = async (state: SessionState, message: Extract<ClientMessage, { type: 'start' }>) => {
-  if (!message.product) throw new Error('product is required');
-  const product = await Product.findOne({
-    _id: message.product,
+const defaultFindProduct = async (productId: string): Promise<LiveProductRecord | null> =>
+  Product.findOne({
+    _id: productId,
     isDeleted: { $ne: true },
-  }).select('name category type created_by');
-  if (!product) throw new Error('Product not found');
-  if (product.type !== 'Plant') throw new Error('Live disease detection supports plant products only');
-  if (state.user.role === 'farmer' && product.created_by.toString() !== state.user.userId) {
-    throw new Error('Forbidden');
-  }
-  state.productId = product._id.toString();
-  state.crop = await resolveSupportedCrop(product.name, product.category);
-  state.sessionId = String(message.sessionId || state.sessionId).slice(0, 120);
-  state.device = {
-    id: message.device?.id?.slice(0, 120),
-    name: message.device?.name?.slice(0, 120),
-    platform: message.device?.platform?.slice(0, 60),
-    appVersion: message.device?.appVersion?.slice(0, 60),
+  }).select('name category type created_by') as Promise<LiveProductRecord | null>;
+
+const defaultCreateDetection = async (payload: Record<string, unknown>) =>
+  DiseaseDetection.create(payload);
+
+const sanitizeDevice = (device: unknown): DeviceMetadata | undefined => {
+  if (!device || typeof device !== 'object' || Array.isArray(device)) return undefined;
+  const raw = device as Record<string, unknown>;
+  return {
+    id: typeof raw.id === 'string' ? raw.id.slice(0, 120) : undefined,
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 120) : undefined,
+    platform: typeof raw.platform === 'string' ? raw.platform.slice(0, 60) : undefined,
+    appVersion: typeof raw.appVersion === 'string' ? raw.appVersion.slice(0, 60) : undefined,
   };
-  send(state.socket, { type: 'ready', sessionId: state.sessionId, crop: state.crop.code });
 };
 
-const persistDetection = async (
-  state: SessionState,
-  result: PlantDiseaseInferenceResult,
-  frameId: string
+export const attachLiveDiseaseWebSocket = (
+  server: HttpServer,
+  deps: LiveDiseaseStreamDeps = {}
 ) => {
-  const top = result.candidates[0];
-  const now = Date.now();
-  if (!shouldPersistLiveEvent(state.lastPersisted, top, now, env.LIVE_DISEASE_EVENT_COOLDOWN_MS)) return false;
-  await DiseaseDetection.create({
-    product: state.productId,
-    crop_name: result.crop.label,
-    source: 'live',
-    live_session: {
-      session_id: state.sessionId,
-      device_id: state.device?.id,
-      device_name: state.device?.name,
-      platform: state.device?.platform,
-      app_version: state.device?.appVersion,
-      frame_id: frameId,
-    },
-    symptoms: [],
-    images: [],
-    candidates: result.candidates,
-    top_disease: top,
-    overall_risk: top.risk_level,
-    model_version: result.modelVersion,
-    analysis_status: result.status,
-    inference_engine: result.engine,
-    warnings: result.warnings,
-    detected_by: state.user.userId,
-  });
-  return true;
-};
+  const authenticate = deps.authenticate ?? defaultAuthenticate;
+  const findProduct = deps.findProduct ?? defaultFindProduct;
+  const resolveCrop = deps.resolveSupportedCrop ?? resolveSupportedCrop;
+  const runInference = deps.inferPlantDisease ?? inferPlantDisease;
+  const createDetection = deps.createDetection ?? defaultCreateDetection;
+  const smoothingWindow = Math.max(1, deps.smoothingWindow ?? env.LIVE_DISEASE_SMOOTHING_WINDOW);
+  const cooldownMs = deps.cooldownMs ?? env.LIVE_DISEASE_EVENT_COOLDOWN_MS;
+  const maxConnections = deps.maxConnections ?? env.LIVE_DISEASE_MAX_CONNECTIONS;
 
-const schedule = (state: SessionState) => {
-  if (state.closed || state.processing || !state.queued) return;
-  if (!readySessions.includes(state)) readySessions.push(state);
-  drainQueue();
-};
+  let activeInferenceCount = 0;
+  let pendingUpgrades = 0;
+  const readySessions: SessionState[] = [];
 
-const drainQueue = () => {
-  while (activeInferenceCount < env.LIVE_DISEASE_MAX_CONNECTIONS && readySessions.length) {
-    const state = readySessions.shift()!;
-    if (state.closed || state.processing || !state.queued || !state.crop || !state.productId) continue;
-    const frame = state.queued;
-    state.queued = undefined;
-    state.processing = true;
-    activeInferenceCount += 1;
-    inferPlantDisease([{ filename: `${frame.frameId}.jpg`, buffer: frame.image }], state.crop)
-      .then(async (result) => {
-        state.recent.push(result);
-        state.recent.splice(0, Math.max(0, state.recent.length - env.LIVE_DISEASE_SMOOTHING_WINDOW));
-        const smoothed = smoothLiveResults(state.recent);
-        const persisted = await persistDetection(state, smoothed, frame.frameId);
-        send(state.socket, {
-          type: 'result',
-          frameId: frame.frameId,
-          sessionId: state.sessionId,
-          candidates: smoothed.candidates,
-          status: smoothed.status,
-          warnings: smoothed.warnings,
-          persisted,
-        });
-      })
-      .catch((error) => send(state.socket, { type: 'error', frameId: frame.frameId, message: error.message }))
-      .finally(() => {
-        state.processing = false;
-        activeInferenceCount -= 1;
-        schedule(state);
-        drainQueue();
-      });
-  }
-};
+  const startSession = async (
+    state: SessionState,
+    message: Partial<Extract<ClientMessage, { type: 'start' }>>
+  ) => {
+    const seq = ++state.startSequence;
+    const rawProductId = typeof message.product === 'string' ? message.product.trim() : '';
+    if (!rawProductId) throw new Error('product is required');
+    if (!OBJECT_ID_PATTERN.test(rawProductId)) throw new Error('Invalid product id');
 
-const handleMessage = async (state: SessionState, raw: RawData) => {
-  const message = JSON.parse(raw.toString()) as ClientMessage;
-  if (message.type === 'start') {
-    await startSession(state, message);
-    return;
-  }
-  if (message.type !== 'frame' || !state.crop || !state.productId) throw new Error('Start session before sending frames');
-  state.queued = {
-    frameId: String(message.frameId || randomUUID()).slice(0, 120),
-    image: decodeLiveImage(message.image),
+    let product: LiveProductRecord | null;
+    let crop: Awaited<ReturnType<typeof resolveSupportedCrop>>;
+    try {
+      product = await findProduct(rawProductId);
+      if (state.closed || state.startSequence !== seq) return;
+      if (!product) throw new Error('Product not found');
+      if (product.type !== 'Plant') throw new Error('Live disease detection supports plant products only');
+      if (state.user.role === 'farmer' && product.created_by?.toString() !== state.user.userId) {
+        throw new Error('Forbidden');
+      }
+      crop = await resolveCrop(product.name, product.category);
+      if (state.closed || state.startSequence !== seq) return;
+    } catch (error) {
+      if (state.closed || state.startSequence !== seq) return;
+      throw error;
+    }
+
+    const nextProductId = product._id.toString();
+    const requestedSessionId =
+      typeof message.sessionId === 'string' ? message.sessionId.trim() : '';
+    const nextSessionId = (requestedSessionId || state.sessionId).slice(0, 120);
+    const shouldReset =
+      state.productId !== nextProductId || state.sessionId !== nextSessionId;
+
+    if (shouldReset) {
+      state.recent = [];
+      state.lastPersisted = new Map();
+      state.queued = undefined;
+      state.sessionGeneration += 1;
+    }
+
+    state.productId = nextProductId;
+    state.crop = crop;
+    state.sessionId = nextSessionId;
+    state.device = sanitizeDevice(message.device);
+    send(state.socket, { type: 'ready', sessionId: state.sessionId, crop: state.crop.code });
   };
-  schedule(state);
-};
 
-export const attachLiveDiseaseWebSocket = (server: HttpServer) => {
-  const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: env.LIVE_DISEASE_MAX_FRAME_BYTES * 2 });
+  const persistDetection = async (
+    snapshot: {
+      productId: string;
+      sessionId: string;
+      userId: string;
+      device?: DeviceMetadata;
+      lastPersisted: Map<string, number>;
+    },
+    result: PlantDiseaseInferenceResult,
+    frameId: string
+  ) => {
+    if (result.status !== 'completed' || !result.candidates.length) return false;
+    const top = result.candidates[0];
+    const now = Date.now();
+    const previousPersistedAt = snapshot.lastPersisted.get(top.disease_code);
+    if (!shouldPersistLiveEvent(snapshot.lastPersisted, top, now, cooldownMs)) return false;
+    try {
+      await createDetection({
+        product: snapshot.productId,
+        crop_name: result.crop.label,
+        source: 'live',
+        live_session: {
+          session_id: snapshot.sessionId,
+          device_id: snapshot.device?.id,
+          device_name: snapshot.device?.name,
+          platform: snapshot.device?.platform,
+          app_version: snapshot.device?.appVersion,
+          frame_id: frameId,
+        },
+        symptoms: [],
+        images: [],
+        candidates: result.candidates,
+        top_disease: top,
+        overall_risk: top.risk_level,
+        model_version: result.modelVersion,
+        analysis_status: result.status,
+        inference_engine: result.engine,
+        warnings: result.warnings,
+        detected_by: snapshot.userId,
+      });
+      return true;
+    } catch (error) {
+      if (previousPersistedAt === undefined) {
+        snapshot.lastPersisted.delete(top.disease_code);
+      } else {
+        snapshot.lastPersisted.set(top.disease_code, previousPersistedAt);
+      }
+      console.error('Failed to persist live disease detection:', error);
+      return false;
+    }
+  };
+
+  const schedule = (state: SessionState) => {
+    if (state.closed || state.processing || !state.queued) return;
+    if (!readySessions.includes(state)) readySessions.push(state);
+    drainQueue();
+  };
+
+  const drainQueue = () => {
+    while (activeInferenceCount < maxConnections && readySessions.length) {
+      const state = readySessions.shift()!;
+      if (state.closed || state.processing || !state.queued || !state.crop || !state.productId) continue;
+      const frame = state.queued;
+      const activeProductId = state.productId;
+      const activeSessionId = state.sessionId;
+      const activeGeneration = state.sessionGeneration;
+      const activeDevice = state.device ? { ...state.device } : undefined;
+      const activeLastPersisted = state.lastPersisted;
+      const activeCrop = state.crop;
+      state.queued = undefined;
+      state.processing = true;
+      activeInferenceCount += 1;
+      runInference([{ filename: `${frame.frameId}.jpg`, buffer: frame.image }], activeCrop)
+        .then(async (result) => {
+          if (
+            state.closed ||
+            state.sessionGeneration !== activeGeneration ||
+            state.productId !== activeProductId ||
+            state.sessionId !== activeSessionId
+          ) {
+            return;
+          }
+          state.recent.push(result);
+          state.recent.splice(0, Math.max(0, state.recent.length - smoothingWindow));
+          const smoothed = smoothLiveResults(state.recent);
+          const persisted = await persistDetection(
+            {
+              productId: activeProductId,
+              sessionId: activeSessionId,
+              userId: state.user.userId,
+              device: activeDevice,
+              lastPersisted: activeLastPersisted,
+            },
+            smoothed,
+            frame.frameId
+          );
+          if (
+            state.closed ||
+            state.sessionGeneration !== activeGeneration ||
+            state.productId !== activeProductId ||
+            state.sessionId !== activeSessionId
+          ) {
+            return;
+          }
+          send(state.socket, {
+            type: 'result',
+            frameId: frame.frameId,
+            sessionId: activeSessionId,
+            candidates: smoothed.candidates,
+            status: smoothed.status,
+            warnings: smoothed.warnings,
+            persisted,
+          });
+        })
+        .catch((error) => {
+          if (
+            state.closed ||
+            state.sessionGeneration !== activeGeneration ||
+            state.productId !== activeProductId ||
+            state.sessionId !== activeSessionId
+          ) {
+            return;
+          }
+          send(state.socket, {
+            type: 'error',
+            frameId: frame.frameId,
+            message: error instanceof Error ? error.message : 'Inference failed',
+          });
+        })
+        .finally(() => {
+          state.processing = false;
+          activeInferenceCount -= 1;
+          schedule(state);
+          drainQueue();
+        });
+    }
+  };
+
+  const handleMessage = async (state: SessionState, raw: RawData) => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString());
+    } catch {
+      throw new Error('Invalid JSON payload');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Message payload must be a JSON object');
+    }
+    const message = parsed as Partial<ClientMessage>;
+    if (message.type === 'start') {
+      await startSession(state, message);
+      return;
+    }
+    if (message.type !== 'frame') {
+      throw new Error('Unsupported message type');
+    }
+    if (!state.crop || !state.productId) {
+      throw new Error('Start session before sending frames');
+    }
+    const frameId =
+      typeof message.frameId === 'string' && message.frameId.trim()
+        ? message.frameId.trim().slice(0, 120)
+        : randomUUID();
+    state.queued = {
+      frameId,
+      image: decodeLiveImage(message.image as string),
+    };
+    schedule(state);
+  };
+
+  const webSocketServer = new WebSocketServer({
+    noServer: true,
+    maxPayload: env.LIVE_DISEASE_MAX_FRAME_BYTES * 2,
+  });
   server.on('upgrade', (request, socket, head) => {
-    const pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    let pathname = '';
+    try {
+      pathname = new URL(request.url || '/', 'http://localhost').pathname;
+    } catch {
+      return;
+    }
     if (pathname !== env.LIVE_DISEASE_PATH) return;
-    if (webSocketServer.clients.size >= env.LIVE_DISEASE_MAX_CONNECTIONS) {
+    if (webSocketServer.clients.size + pendingUpgrades >= maxConnections) {
       socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       socket.destroy();
       return;
     }
+    pendingUpgrades += 1;
+    let releasedPending = false;
+    const releasePending = () => {
+      if (!releasedPending) {
+        releasedPending = true;
+        pendingUpgrades = Math.max(0, pendingUpgrades - 1);
+      }
+    };
     authenticate(request)
-      .then((user) => webSocketServer.handleUpgrade(request, socket, head, (ws) => {
-        const state: SessionState = {
-          socket: ws,
-          user,
-          sessionId: randomUUID(),
-          processing: false,
-          recent: [],
-          lastPersisted: new Map(),
-          closed: false,
-        };
-        ws.on('message', (raw) => handleMessage(state, raw).catch((error) => send(ws, { type: 'error', message: error.message })));
-        ws.on('close', () => {
-          state.closed = true;
-          state.queued = undefined;
-        });
-        send(ws, { type: 'connected', sessionId: state.sessionId });
-      }))
+      .then((user) => {
+        if (socket.destroyed) {
+          releasePending();
+          return;
+        }
+        if (webSocketServer.clients.size >= maxConnections) {
+          releasePending();
+          socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        try {
+          webSocketServer.handleUpgrade(request, socket, head, (ws) => {
+            const state: SessionState = {
+              socket: ws,
+              user,
+              sessionId: randomUUID(),
+              processing: false,
+              recent: [],
+              lastPersisted: new Map(),
+              startSequence: 0,
+              sessionGeneration: 0,
+              closed: false,
+            };
+            ws.on('message', (raw) =>
+              handleMessage(state, raw).catch((error) =>
+                send(ws, {
+                  type: 'error',
+                  message: error instanceof Error ? error.message : 'Request failed',
+                })
+              )
+            );
+            ws.on('close', () => {
+              state.closed = true;
+              state.queued = undefined;
+              const index = readySessions.indexOf(state);
+              if (index >= 0) readySessions.splice(index, 1);
+            });
+            send(ws, { type: 'connected', sessionId: state.sessionId });
+          });
+        } finally {
+          releasePending();
+        }
+      })
       .catch(() => {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-        socket.destroy();
+        releasePending();
+        if (!socket.destroyed) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+        }
       });
   });
   return webSocketServer;

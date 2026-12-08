@@ -3,16 +3,19 @@ import { StatusCodes } from 'http-status-codes';
 import * as service from '../services/qualityInspection.service';
 
 export const getAll = async (req: Request, res: Response) => {
-  const inspections = await service.getAll({
-    product: req.query.product as string,
-    result: req.query.result as string,
-    inspection_type: req.query.inspection_type as string,
-  });
+  const inspections = await service.getAll(
+    {
+      product: req.query.product as string,
+      result: req.query.result as string,
+      inspection_type: req.query.inspection_type as string,
+    },
+    req.user?.role
+  );
   res.status(StatusCodes.OK).json({ inspections, count: inspections.length });
 };
 
 export const getByProduct = async (req: Request, res: Response) => {
-  const inspections = await service.getByProduct(req.params.productId);
+  const inspections = await service.getByProduct(req.params.productId, req.user?.role);
   res.status(StatusCodes.OK).json({ inspections, count: inspections.length });
 };
 
@@ -22,7 +25,9 @@ export const getMine = async (req: Request, res: Response) => {
 };
 
 export const getById = async (req: Request, res: Response) => {
-  res.status(StatusCodes.OK).json({ inspection: await service.getById(req.params.id) });
+  res
+    .status(StatusCodes.OK)
+    .json({ inspection: await service.getById(req.params.id, req.user?.role) });
 };
 
 export const create = async (req: Request, res: Response) => {

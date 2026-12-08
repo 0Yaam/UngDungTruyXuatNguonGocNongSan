@@ -43,35 +43,63 @@ export interface PaginatedResult<T> {
   };
 }
 
+const escapeRegex = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const isHexObjectId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-fA-F0-9]{24}$/.test(value.trim()) && Types.ObjectId.isValid(value.trim());
+
+const ALLOWED_PRODUCT_SORT_FIELDS = new Set([
+  'createdAt',
+  'updatedAt',
+  'name',
+  'category',
+  'status',
+  'current_quantity',
+]);
+
 const buildProductQuery = (filters: ProductSearchFilters) => {
   const query: Record<string, unknown> = { isDeleted: { $ne: true } };
 
-  if (filters.q) {
-    query.$text = { $search: filters.q };
+  if (typeof filters.q === 'string' && filters.q.trim()) {
+    const escaped = escapeRegex(filters.q.trim());
+    const regex = new RegExp(escaped, 'i');
+    query.$or = [
+      { name: regex },
+      { batch_code: regex },
+      { category: regex },
+      { origin: regex },
+      { description: regex },
+    ];
   }
 
-  if (filters.category) {
-    query.category = { $regex: filters.category, $options: 'i' };
+  if (typeof filters.category === 'string' && filters.category.trim()) {
+    query.category = { $regex: escapeRegex(filters.category.trim()), $options: 'i' };
   }
 
-  if (filters.type) {
+  if (typeof filters.type === 'string' && ['Plant', 'Animal'].includes(filters.type)) {
     query.type = filters.type;
   }
 
-  if (filters.status) {
+  if (
+    typeof filters.status === 'string' &&
+    ['active', 'completed', 'recalled'].includes(filters.status)
+  ) {
     query.status = filters.status;
+  } else {
+    query.status = { $ne: 'draft' };
   }
 
-  if (filters.origin) {
-    query.origin = { $regex: filters.origin, $options: 'i' };
+  if (typeof filters.origin === 'string' && filters.origin.trim()) {
+    query.origin = { $regex: escapeRegex(filters.origin.trim()), $options: 'i' };
   }
 
-  if (filters.farming_area && Types.ObjectId.isValid(filters.farming_area)) {
-    query.farming_area = new Types.ObjectId(filters.farming_area);
+  if (isHexObjectId(filters.farming_area)) {
+    query.farming_area = new Types.ObjectId(filters.farming_area.trim());
   }
 
-  if (filters.created_by && Types.ObjectId.isValid(filters.created_by)) {
-    query.created_by = new Types.ObjectId(filters.created_by);
+  if (isHexObjectId(filters.created_by)) {
+    query.created_by = new Types.ObjectId(filters.created_by.trim());
   }
 
   if (filters.createdFrom || filters.createdTo) {
@@ -98,25 +126,16 @@ export const searchProducts = async (
   const query = buildProductQuery(filters);
 
   const sortOptions: Record<string, 1 | -1> = {};
-  if (filters.q) {
-    sortOptions.score = { $meta: 'textScore' } as unknown as 1;
-  }
-  if (sort.sortBy) {
+  if (sort.sortBy && ALLOWED_PRODUCT_SORT_FIELDS.has(sort.sortBy)) {
     sortOptions[sort.sortBy] = sort.order === 'asc' ? 1 : -1;
-  } else if (!filters.q) {
+  } else {
     sortOptions.createdAt = -1;
   }
 
-  let queryBuilder = Product.find(query);
-
-  if (filters.q) {
-    queryBuilder = queryBuilder.select({ score: { $meta: 'textScore' } });
-  }
-
   const [data, total] = await Promise.all([
-    queryBuilder
-      .populate('created_by', 'first_name last_name email')
-      .populate('farming_area', 'name location')
+    Product.find(query)
+      .populate('created_by', 'first_name last_name')
+      .populate('farming_area', 'name address')
       .sort(sortOptions)
       .skip(skip)
       .limit(limit)
@@ -142,28 +161,30 @@ export const searchWithFilters = async (
   return searchProducts(filters, pagination);
 };
 
+const PUBLIC_PRODUCT_MATCH = { isDeleted: { $ne: true }, status: { $ne: 'draft' } };
+
 export const getProductStats = async () => {
   const [statusStats, categoryStats, typeStats, totalCount, monthlyStats] =
     await Promise.all([
       Product.aggregate([
-        { $match: { isDeleted: { $ne: true } } },
+        { $match: PUBLIC_PRODUCT_MATCH },
         { $group: { _id: '$status', count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
       Product.aggregate([
-        { $match: { isDeleted: { $ne: true } } },
+        { $match: PUBLIC_PRODUCT_MATCH },
         { $group: { _id: '$category', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
       ]),
       Product.aggregate([
-        { $match: { isDeleted: { $ne: true } } },
+        { $match: PUBLIC_PRODUCT_MATCH },
         { $group: { _id: '$type', count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
-      Product.countDocuments({ isDeleted: { $ne: true } }),
+      Product.countDocuments(PUBLIC_PRODUCT_MATCH),
       Product.aggregate([
-        { $match: { isDeleted: { $ne: true } } },
+        { $match: PUBLIC_PRODUCT_MATCH },
         {
           $group: {
             _id: {
@@ -221,22 +242,34 @@ export const searchEvents = async (
   const { page, limit } = pagination;
   const skip = (page - 1) * limit;
 
-  const query: Record<string, unknown> = {};
+  const publicProductIds = await Product.find(PUBLIC_PRODUCT_MATCH).distinct('_id');
+  const query: Record<string, unknown> = { product: { $in: publicProductIds } };
 
-  if (filters.productId && Types.ObjectId.isValid(filters.productId)) {
-    query.product = new Types.ObjectId(filters.productId);
+  if (isHexObjectId(filters.productId)) {
+    const requestedId = new Types.ObjectId(filters.productId.trim());
+    const allowed = publicProductIds.some((id) => id.toString() === requestedId.toString());
+    if (!allowed) {
+      return {
+        data: [],
+        pagination: { page, limit, total: 0, totalPages: 0 },
+      };
+    }
+    query.product = requestedId;
   }
 
-  if (filters.eventType) {
-    query.eventType = filters.eventType;
+  if (typeof filters.eventType === 'string' && filters.eventType.trim()) {
+    query.eventType = filters.eventType.trim();
   }
 
-  if (filters.onChainStatus) {
+  if (
+    typeof filters.onChainStatus === 'string' &&
+    ['pending', 'confirmed', 'failed', 'skipped'].includes(filters.onChainStatus)
+  ) {
     query.onChainStatus = filters.onChainStatus;
   }
 
-  if (filters.recorded_by && Types.ObjectId.isValid(filters.recorded_by)) {
-    query.recorded_by = new Types.ObjectId(filters.recorded_by);
+  if (isHexObjectId(filters.recorded_by)) {
+    query.recorded_by = new Types.ObjectId(filters.recorded_by.trim());
   }
 
   if (filters.from || filters.to) {
@@ -252,7 +285,7 @@ export const searchEvents = async (
   const [data, total] = await Promise.all([
     TraceEvent.find(query)
       .populate('product', 'name category')
-      .populate('recorded_by', 'first_name last_name email')
+      .populate('recorded_by', 'first_name last_name')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
@@ -272,18 +305,24 @@ export const searchEvents = async (
 };
 
 export const getEventStats = async () => {
+  const publicProductIds = await Product.find(PUBLIC_PRODUCT_MATCH).distinct('_id');
+  const eventMatch = { product: { $in: publicProductIds } };
+
   const [eventTypeStats, onChainStatusStats, totalCount, dailyStats] =
     await Promise.all([
       TraceEvent.aggregate([
+        { $match: eventMatch },
         { $group: { _id: '$eventType', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
       ]),
       TraceEvent.aggregate([
+        { $match: eventMatch },
         { $group: { _id: '$onChainStatus', count: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
-      TraceEvent.countDocuments(),
+      TraceEvent.countDocuments(eventMatch),
       TraceEvent.aggregate([
+        { $match: eventMatch },
         {
           $group: {
             _id: {

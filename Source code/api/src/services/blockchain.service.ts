@@ -3,6 +3,7 @@ import { getBlockchainReadContract } from './blockchain/client.service';
 export {
   batchExistsOnChain,
   createBatchOnChain,
+  ensureBatchOnChain,
   getBatchHistoryFromChain,
   getBatchHistoryFromChain as getHistoryFromChain,
   getBatchBlockchainSnapshot,
