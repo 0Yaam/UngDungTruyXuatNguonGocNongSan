@@ -10,52 +10,64 @@ class FarmingAreaMapCard extends StatelessWidget {
   const FarmingAreaMapCard({
     super.key,
     required this.farmingArea,
-    this.title = 'Ban do vung trong',
-    this.height = 240,
+    this.title = 'Bản đồ vùng trồng',
+    this.height = 220,
+    this.embedded = false,
   });
 
   final FarmingArea farmingArea;
   final String title;
   final double height;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
     final coordinates = farmingArea.coordinates;
 
     if (coordinates == null) {
-      return GlassPanel(
-        radius: 28,
-        padding: const EdgeInsets.all(18),
-        colors: [
-          Colors.white.withValues(alpha: 0.40),
-          Colors.white.withValues(alpha: 0.18),
-        ],
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      final emptyBody = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!embedded) ...[
             Text(title, style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              'Vung trong nay chua co toa do. Hay cap nhat dia chi hoac vi tri de hien thi ban do truc quan.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
+            const SizedBox(height: 6),
           ],
-        ),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceSubtle,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.location_off_outlined,
+                  color: AppColors.muted,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    'Vùng trồng này chưa cập nhật tọa độ bản đồ.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       );
+      return embedded ? emptyBody : GlassPanel(child: emptyBody);
     }
 
     final point = LatLng(coordinates.lat, coordinates.lng);
 
-    return GlassPanel(
-      radius: 30,
-      padding: const EdgeInsets.all(18),
-      colors: [
-        Colors.white.withValues(alpha: 0.42),
-        Colors.white.withValues(alpha: 0.18),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!embedded) ...[
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -64,144 +76,151 @@ class FarmingAreaMapCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title, style: Theme.of(context).textTheme.titleMedium),
-                    const SizedBox(height: 6),
-                    Text(
-                      farmingArea.address,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
+                    if (farmingArea.address.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        farmingArea.address,
+                        style: Theme.of(context).textTheme.bodyMedium,
+                      ),
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               TextButton.icon(
-                onPressed: () => _openMap(point),
-                icon: const Icon(Icons.open_in_new_rounded, size: 18),
-                label: const Text('Mo lon'),
+                onPressed: () => _openMap(context, point),
+                icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                label: const Text('Mở bản đồ'),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(24),
-            child: SizedBox(
-              height: height,
-              child: Stack(
-                children: [
-                  FlutterMap(
-                    options: MapOptions(
-                      initialCenter: point,
-                      initialZoom: 15,
-                      interactionOptions: const InteractionOptions(
-                        flags: InteractiveFlag.none,
-                      ),
+          const SizedBox(height: 10),
+        ],
+        ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            height: height,
+            decoration: BoxDecoration(
+              border: Border.all(color: AppColors.border),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Stack(
+              children: [
+                FlutterMap(
+                  options: MapOptions(
+                    initialCenter: point,
+                    initialZoom: 15,
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.none,
                     ),
-                    children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.example.app',
-                      ),
-                      MarkerLayer(
-                        markers: [
-                          Marker(
-                            point: point,
-                            width: 48,
-                            height: 48,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.82),
-                                shape: BoxShape.circle,
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x22121B34),
-                                    blurRadius: 12,
-                                    offset: Offset(0, 6),
-                                  ),
-                                ],
-                              ),
-                              child: const Icon(
-                                Icons.place_rounded,
-                                color: AppColors.pine,
-                                size: 32,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
                   ),
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    right: 12,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              _CoordinateChip(
-                                label: 'Lat',
-                                value: coordinates.lat.toStringAsFixed(6),
-                              ),
-                              _CoordinateChip(
-                                label: 'Lng',
-                                value: coordinates.lng.toStringAsFixed(6),
-                              ),
-                            ],
+                  children: [
+                    TileLayer(
+                      urlTemplate:
+                          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                      userAgentPackageName: 'vn.agritrace.app',
+                    ),
+                    MarkerLayer(
+                      markers: [
+                        Marker(
+                          point: point,
+                          width: 44,
+                          height: 44,
+                          child: Container(
+                            decoration: const BoxDecoration(
+                              color: Colors.white,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Color(0x33123222),
+                                  blurRadius: 10,
+                                  offset: Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: const Icon(
+                              Icons.place_rounded,
+                              color: AppColors.pine,
+                              size: 28,
+                            ),
                           ),
                         ),
                       ],
                     ),
+                  ],
+                ),
+                Positioned(
+                  right: 10,
+                  bottom: 10,
+                  child: Material(
+                    color: Colors.white.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(999),
+                    elevation: 2,
+                    child: InkWell(
+                      onTap: () => _openMap(context, point),
+                      borderRadius: BorderRadius.circular(999),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.open_in_new_rounded,
+                              size: 15,
+                              color: AppColors.pine,
+                            ),
+                            SizedBox(width: 6),
+                            Text(
+                              'Mở bản đồ',
+                              style: TextStyle(
+                                color: AppColors.pine,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 10),
-          Text(
-            'Map data OpenStreetMap contributors',
-            style: Theme.of(
-              context,
-            ).textTheme.bodyMedium?.copyWith(fontSize: 11),
-          ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Tọa độ: ${coordinates.lat.toStringAsFixed(5)}, ${coordinates.lng.toStringAsFixed(5)}',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+            Text(
+              '© OpenStreetMap',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11),
+            ),
+          ],
+        ),
+      ],
     );
+
+    return embedded ? body : GlassPanel(child: body);
   }
 
-  Future<void> _openMap(LatLng point) async {
+  Future<void> _openMap(BuildContext context, LatLng point) async {
     final uri = Uri.parse(
       'https://www.openstreetmap.org/?mlat=${point.latitude}&mlon=${point.longitude}#map=15/${point.latitude}/${point.longitude}',
     );
-
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-}
-
-class _CoordinateChip extends StatelessWidget {
-  const _CoordinateChip({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.84),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        '$label: $value',
-        style: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w800,
-          color: AppColors.ink,
-        ),
-      ),
-    );
+    final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Không thể mở ứng dụng bản đồ.')),
+      );
+    }
   }
 }

@@ -24,6 +24,8 @@ class _PhoneCameraViewerState extends State<PhoneCameraViewer> {
   String _disease = '';
   double? _confidence;
   Timer? _reconnectTimer;
+  int _reconnectAttempt = 0;
+  int _connectEpoch = 0;
 
   @override
   void initState() {
@@ -31,23 +33,76 @@ class _PhoneCameraViewerState extends State<PhoneCameraViewer> {
     _connect();
   }
 
+  @override
+  void didUpdateWidget(covariant PhoneCameraViewer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.camera.pairingCode != widget.camera.pairingCode) {
+      _frame = null;
+      _disease = '';
+      _confidence = null;
+      _online = false;
+      _reconnectAttempt = 0;
+      _connect();
+    }
+  }
+
+  Future<void> _closeCurrentSocket() async {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    await _subscription?.cancel();
+    _subscription = null;
+    try {
+      await _channel?.sink.close();
+    } catch (_) {}
+    _channel = null;
+  }
+
   Future<void> _connect() async {
+    final epoch = ++_connectEpoch;
+    await _closeCurrentSocket();
+    if (!mounted || epoch != _connectEpoch) return;
     final key = widget.camera.pairingCode;
-    if (key.isEmpty) return;
+    if (key.isEmpty) {
+      setState(() => _error = 'Mã ghép camera không hợp lệ');
+      return;
+    }
     try {
       final channel = WebSocketChannel.connect(
         phoneCameraWebSocketUri(mode: 'view', key: key),
       );
       await channel.ready;
+      if (!mounted || epoch != _connectEpoch) {
+        await channel.sink.close();
+        return;
+      }
       _channel = channel;
+      _reconnectAttempt = 0;
       _subscription = channel.stream.listen(
         _onMessage,
-        onError: (Object e) => _scheduleReconnect(e.toString()),
-        onDone: () => _scheduleReconnect('Mất kết nối camera'),
+        onError: (_) {
+          if (epoch == _connectEpoch) {
+            _scheduleReconnect('Không thể kết nối luồng camera.');
+          }
+        },
+        onDone: () {
+          if (epoch != _connectEpoch) return;
+          if (channel.closeCode == 4004) {
+            if (mounted) {
+              setState(() {
+                _online = false;
+                _error = 'Camera đã bị tắt hoặc không còn tồn tại.';
+              });
+            }
+            return;
+          }
+          _scheduleReconnect('Camera đã ngắt kết nối.');
+        },
       );
-      if (mounted) setState(() => _error = null);
-    } catch (e) {
-      _scheduleReconnect(e.toString());
+      if (mounted && epoch == _connectEpoch) setState(() => _error = null);
+    } catch (_) {
+      if (epoch == _connectEpoch) {
+        _scheduleReconnect('Không thể kết nối tới máy chủ phát trực tiếp.');
+      }
     }
   }
 
@@ -84,7 +139,7 @@ class _PhoneCameraViewerState extends State<PhoneCameraViewer> {
             });
           }
         }
-      } else if (type == 'ai_error') {
+      } else if (type == 'ai_error' || type == 'error') {
         if (mounted) setState(() => _error = data['message']?.toString());
       }
     } catch (_) {}
@@ -97,11 +152,16 @@ class _PhoneCameraViewerState extends State<PhoneCameraViewer> {
       _error = error;
     });
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 2), _connect);
+    const delays = [2, 4, 8, 15];
+    final seconds =
+        delays[_reconnectAttempt.clamp(0, delays.length - 1).toInt()];
+    _reconnectAttempt++;
+    _reconnectTimer = Timer(Duration(seconds: seconds), _connect);
   }
 
   @override
   void dispose() {
+    _connectEpoch++;
     _reconnectTimer?.cancel();
     _subscription?.cancel();
     _channel?.sink.close();
@@ -114,36 +174,54 @@ class _PhoneCameraViewerState extends State<PhoneCameraViewer> {
       fit: StackFit.expand,
       children: [
         Container(
-          color: Colors.black,
+          color: const Color(0xFF141E18),
           alignment: Alignment.center,
+          padding: const EdgeInsets.all(14),
           child: _frame == null
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      _online ? Icons.videocam_rounded : Icons.videocam_off_rounded,
-                      color: Colors.white54,
-                      size: 52,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      _online ? 'Đang chờ frame...' : 'Camera đang offline',
-                      style: const TextStyle(color: Colors.white70),
-                    ),
-                    if (_error != null) ...[
-                      const SizedBox(height: 6),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        child: Text(
-                          _error!,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white38, fontSize: 12),
+              ? SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _online
+                            ? Icons.videocam_rounded
+                            : Icons.videocam_off_rounded,
+                        color: Colors.white54,
+                        size: 38,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _online
+                            ? 'Đang chờ hình ảnh từ camera...'
+                            : 'Camera điện thoại đang ngoại tuyến',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _error!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 )
-              : Image.memory(_frame!, fit: BoxFit.contain, gaplessPlayback: true),
+              : Image.memory(
+                  _frame!,
+                  fit: BoxFit.contain,
+                  gaplessPlayback: true,
+                ),
         ),
         Positioned(
           top: 10,

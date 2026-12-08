@@ -1,3 +1,5 @@
+import 'package:app/core/api_client.dart';
+
 Map<String, dynamic> _asStringMap(dynamic value) {
   if (value is Map<String, dynamic>) return value;
   if (value is Map) {
@@ -283,10 +285,5 @@ class DiseaseDetection {
 }
 
 String _resolveMediaUrl(String path, String? mediaBaseUrl) {
-  final uri = Uri.tryParse(path);
-  if (uri != null && uri.hasScheme) return path;
-  if (mediaBaseUrl == null || mediaBaseUrl.isEmpty) return path;
-  final base = Uri.tryParse(mediaBaseUrl);
-  if (base == null) return path;
-  return base.resolve(path).toString();
+  return resolveMediaUrl(path, baseUrl: mediaBaseUrl);
 }

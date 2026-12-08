@@ -4,6 +4,7 @@ import 'package:app/providers/providers.dart';
 import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ForgotPasswordScreen extends ConsumerStatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -19,7 +20,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
 
   bool _loading = false;
   String? _error;
-  bool _success = false;
+  String? _successMessage;
 
   @override
   void dispose() {
@@ -28,22 +29,22 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   }
 
   Future<void> _submit() async {
+    if (_loading) return;
+    FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
 
     setState(() {
       _loading = true;
       _error = null;
-      _success = false;
+      _successMessage = null;
     });
 
     try {
-      final authService = ref.read(authServiceProvider);
-      await authService.forgotPassword(_emailCtrl.text.trim());
-
+      final message = await ref
+          .read(authServiceProvider)
+          .forgotPassword(_emailCtrl.text.trim());
       if (!mounted) return;
-      setState(() {
-        _success = true;
-      });
+      setState(() => _successMessage = message);
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -56,187 +57,213 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     }
   }
 
+  Future<void> _contactSupport() async {
+    final email = _emailCtrl.text.trim();
+    final uri = Uri(
+      scheme: 'mailto',
+      path: 'support@agritrace.vn',
+      queryParameters: {
+        'subject': 'Yêu cầu hỗ trợ đặt lại mật khẩu AgriTrace',
+        'body': email.isEmpty
+            ? 'Tôi cần hỗ trợ đặt lại mật khẩu tài khoản AgriTrace.'
+            : 'Email tài khoản: $email\n\nTôi cần hỗ trợ đặt lại mật khẩu.',
+      },
+    );
+    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    if (!launched && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Không mở được ứng dụng email. Vui lòng liên hệ support@agritrace.vn.',
+          ),
+        ),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 
     return Scaffold(
-      body: GlassPageBackground(
-        child: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                GlassPanel(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 8,
-                  ),
-                  radius: 22,
-                  child: IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.arrow_back_rounded),
-                    color: AppColors.ink,
-                  ),
-                ),
-                const SizedBox(height: 22),
-                GlassPanel(
-                  padding: const EdgeInsets.all(24),
-                  colors: [
-                    Colors.white.withValues(alpha: 0.56),
-                    const Color(0xB8E1E9FF),
-                  ],
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+      appBar: AppBar(
+        backgroundColor: AppColors.canvas,
+        elevation: 0,
+      ),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      Text(
-                        'Quên mật khẩu',
-                        style: textTheme.displaySmall?.copyWith(fontSize: 30),
+                      const GlassIconCapsule(
+                        icon: Icons.lock_reset_rounded,
+                        size: 46,
+                        color: AppColors.pine,
                       ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        'Nhập email đã đăng ký để nhận hướng dẫn đặt lại mật khẩu.',
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 18),
-                GlassPanel(
-                  padding: const EdgeInsets.all(22),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const GlassIconCapsule(
-                              icon: Icons.lock_reset_rounded,
-                              size: 54,
-                              color: AppColors.pine,
+                            Text(
+                              'Quên mật khẩu',
+                              style: textTheme.headlineMedium,
                             ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'Đặt lại mật khẩu',
-                                    style: textTheme.titleLarge,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  const Text(
-                                    'Chúng tôi sẽ gửi email hướng dẫn đặt lại mật khẩu.',
-                                  ),
-                                ],
-                              ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Nhập email tài khoản để gửi yêu cầu khôi phục quyền truy cập.',
+                              style: textTheme.bodyMedium,
                             ),
                           ],
                         ),
-                        if (_error != null) ...[
-                          const SizedBox(height: 18),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: const Color(0x2AD65C74),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: const Color(0x55D65C74),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
+                  GlassPanel(
+                    padding: const EdgeInsets.all(20),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_error != null) ...[
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: AppColors.dangerBg,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: const Color(0xFFFCA5A5),
+                                ),
                               ),
-                            ),
-                            child: Text(
-                              _error!,
-                              style: const TextStyle(
-                                color: AppColors.danger,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (_success) ...[
-                          const SizedBox(height: 18),
-                          Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: const Color(0x2A4A7DFF),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: const Color(0x554A7DFF),
-                              ),
-                            ),
-                            child: const Text(
-                              'Vui lòng kiểm tra email để đặt lại mật khẩu',
-                              style: TextStyle(
-                                color: AppColors.pine,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 20),
-                        TextFormField(
-                          controller: _emailCtrl,
-                          keyboardType: TextInputType.emailAddress,
-                          decoration: const InputDecoration(
-                            labelText: 'Email',
-                            hintText: 'nongdan@agritrace.vn',
-                            prefixIcon: Icon(Icons.mail_outline_rounded),
-                          ),
-                          validator: (value) {
-                            if (value == null || !value.contains('@')) {
-                              return 'Nhập email hợp lệ';
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 22),
-                        FilledButton(
-                          onPressed: _loading || _success ? null : _submit,
-                          child: _loading
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
-                                    color: Colors.white,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    color: AppColors.danger,
+                                    size: 20,
                                   ),
-                                )
-                              : const Text('Gửi yêu cầu'),
-                        ),
-                        const SizedBox(height: 16),
-                        Center(
-                          child: GestureDetector(
-                            onTap: () {
-                              Navigator.pushReplacementNamed(
-                                context,
-                                AppRouter.login,
-                              );
-                            },
-                            child: RichText(
-                              text: TextSpan(
-                                style: textTheme.bodyMedium,
-                                children: const [
-                                  TextSpan(text: 'Quay lại '),
-                                  TextSpan(
-                                    text: 'Đăng nhập',
-                                    style: TextStyle(
-                                      color: AppColors.pine,
-                                      fontWeight: FontWeight.w700,
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      _error!,
+                                      style: const TextStyle(
+                                        color: AppColors.danger,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 13.5,
+                                      ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+                            const SizedBox(height: 16),
+                          ],
+                          if (_successMessage != null) ...[
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: AppColors.moss,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: AppColors.pine.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Icon(
+                                    Icons.check_circle_outline_rounded,
+                                    color: AppColors.pine,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      _successMessage!,
+                                      style: const TextStyle(
+                                        color: AppColors.forest,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 13.5,
+                                        height: 1.4,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+                          TextFormField(
+                            controller: _emailCtrl,
+                            enabled: !_loading,
+                            keyboardType: TextInputType.emailAddress,
+                            textInputAction: TextInputAction.done,
+                            autocorrect: false,
+                            onFieldSubmitted: (_) => _submit(),
+                            decoration: const InputDecoration(
+                              labelText: 'Email tài khoản',
+                              hintText: 'nongdan@agritrace.vn',
+                              prefixIcon: Icon(Icons.mail_outline_rounded),
+                            ),
+                            validator: (value) {
+                              final text = (value ?? '').trim();
+                              if (text.isEmpty ||
+                                  !text.contains('@') ||
+                                  !text.contains('.')) {
+                                return 'Vui lòng nhập email hợp lệ';
+                              }
+                              return null;
+                            },
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 18),
+                          SizedBox(
+                            height: 52,
+                            child: FilledButton(
+                              onPressed: _loading ? null : _submit,
+                              child: _loading
+                                  ? const SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white,
+                                      ),
+                                    )
+                                  : const Text('Gửi yêu cầu đặt lại mật khẩu'),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton.icon(
+                            onPressed: _contactSupport,
+                            icon: const Icon(Icons.support_agent_rounded, size: 18),
+                            label: const Text('Liên hệ hỗ trợ (support@agritrace.vn)'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 16),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.pushReplacementNamed(
+                        context,
+                        AppRouter.login,
+                      ),
+                      child: const Text('Quay lại đăng nhập'),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

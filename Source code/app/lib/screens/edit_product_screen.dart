@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
 import 'package:app/providers/providers.dart';
+import 'package:app/utils/trace_formatters.dart';
 import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,10 +38,15 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
   late final TextEditingController _cultivationTime;
   late final TextEditingController _quantity;
   final _picker = ImagePicker();
+  final Map<String, Uint8List> _newBytesCache = {};
   String _category = _categories.first;
   String _type = 'Plant';
   String _unit = _units.first;
   String? _farmingArea;
+  late final String _initialCategory;
+  late final String _initialType;
+  String? _initialFarmingArea;
+  late String _initialOrigin;
   bool _loadingAreas = true;
   bool _saving = false;
   String? _error;
@@ -52,8 +60,12 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
     _name = TextEditingController(text: widget.batch.productName);
     _description = TextEditingController(text: widget.batch.description);
     _origin = TextEditingController(text: widget.batch.origin);
-    _cultivationTime = TextEditingController(text: widget.batch.cultivationTime);
-    _quantity = TextEditingController(text: _formatQuantity(widget.batch.initialQuantity));
+    _cultivationTime = TextEditingController(
+      text: widget.batch.cultivationTime,
+    );
+    _quantity = TextEditingController(
+      text: formatQuantity(widget.batch.initialQuantity),
+    );
     _category = _categories.contains(widget.batch.productType)
         ? widget.batch.productType
         : widget.batch.productType.isEmpty
@@ -61,6 +73,13 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
             : widget.batch.productType;
     _type = widget.batch.productKind == 'Animal' ? 'Animal' : 'Plant';
     _unit = widget.batch.unit.trim().isEmpty ? _units.first : widget.batch.unit;
+    _farmingArea = widget.batch.farmingAreaId.trim().isEmpty
+        ? null
+        : widget.batch.farmingAreaId.trim();
+    _initialCategory = _category;
+    _initialType = _type;
+    _initialFarmingArea = _farmingArea;
+    _initialOrigin = _origin.text.trim();
     _existingImages = [...widget.batch.imageUrls];
     _loadAreas();
   }
@@ -77,32 +96,74 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
 
   Future<void> _loadAreas() async {
     try {
-      final areas = await ref.read(managementServiceProvider).getFarmingAreas();
+      final auth = ref.read(authStateProvider);
+      final role = (auth?['user']?['role'] ?? auth?['role'] ?? '')
+          .toString()
+          .toLowerCase();
+      final fetchAll = role == 'admin' || role == 'manager';
+      final loadedAreas = await ref
+          .read(managementServiceProvider)
+          .getFarmingAreas(all: fetchAll);
       if (!mounted) return;
+      final existingId = widget.batch.farmingAreaId.trim();
+      final hasExisting =
+          existingId.isNotEmpty &&
+          loadedAreas.any((area) => _areaId(area) == existingId);
+      final areas = [
+        if (existingId.isNotEmpty && !hasExisting)
+          <String, dynamic>{
+            '_id': existingId,
+            'name': widget.batch.farmingAreaName.isNotEmpty
+                ? widget.batch.farmingAreaName
+                : 'Vùng trồng hiện tại của lô',
+            'address': widget.batch.origin,
+          },
+        ...loadedAreas,
+      ];
       setState(() {
         _areas = areas;
         if (_farmingArea == null || _farmingArea!.isEmpty) {
-          final currentArea = areas.where((area) => _areaId(area) == widget.batch.farmingAreaId);
-          final selected = currentArea.isNotEmpty
-              ? currentArea.first
-              : areas.isNotEmpty
-                  ? areas.first
-                  : null;
-          if (selected != null) {
-            final selectedId = _areaId(selected);
+          if (areas.isNotEmpty) {
+            final selectedId = _areaId(areas.first);
             _farmingArea = selectedId;
-            final address = _areaAddress(selectedId);
-            if (address != null && address.isNotEmpty) _origin.text = address;
+            _initialFarmingArea = selectedId;
+            if (_origin.text.trim().isEmpty) {
+              final address = _areaAddress(selectedId);
+              if (address != null && address.isNotEmpty) {
+                _origin.text = address;
+                _initialOrigin = address.trim();
+              }
+            }
           }
         }
         _loadingAreas = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingAreas = false);
+      if (mounted) {
+        final existingId = widget.batch.farmingAreaId.trim();
+        setState(() {
+          if (existingId.isNotEmpty &&
+              !_areas.any((area) => _areaId(area) == existingId)) {
+            _areas = [
+              <String, dynamic>{
+                '_id': existingId,
+                'name': widget.batch.farmingAreaName.isNotEmpty
+                    ? widget.batch.farmingAreaName
+                    : 'Vùng trồng hiện tại của lô',
+                'address': widget.batch.origin,
+              },
+            ];
+            _farmingArea = existingId;
+          }
+          _loadingAreas = false;
+        });
+      }
     }
   }
 
   Future<void> _save() async {
+    if (_saving) return;
+    FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
     if (_farmingArea == null || _farmingArea!.isEmpty) {
       setState(() => _error = 'Vui lòng chọn vùng trồng.');
@@ -113,9 +174,7 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
         _saving = true;
         _error = null;
       });
-      await ref
-          .read(batchServiceProvider)
-          .updateProduct(
+      await ref.read(batchServiceProvider).updateProduct(
             productId: widget.batch.batchId,
             name: _name.text,
             category: _category,
@@ -128,6 +187,8 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
             newImages: _newImages,
           );
       ref.invalidate(batchListProvider);
+      ref.invalidate(batchTimelineProvider(widget.batch.batchId));
+      ref.invalidate(fullTraceProvider(widget.batch.batchId));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Đã cập nhật thông tin lô.')),
@@ -135,134 +196,216 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
         Navigator.pop(context, true);
       }
     } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
+      if (mounted) {
+        setState(
+          () => _error = error.toString().replaceFirst('Exception: ', ''),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _pickImages() async {
-    final picked = await _picker.pickMultiImage(imageQuality: 82);
-    if (picked.isEmpty) return;
-    final available = 5 - _existingImages.length - _newImages.length;
-    if (available <= 0) return;
-    setState(() => _newImages = [..._newImages, ...picked.take(available)]);
+    try {
+      final picked = await _picker.pickMultiImage(imageQuality: 82);
+      if (picked.isEmpty || !mounted) return;
+      final available = 5 - _existingImages.length - _newImages.length;
+      if (available <= 0) return;
+      final toAdd = picked.take(available).toList();
+      for (final file in toAdd) {
+        try {
+          _newBytesCache[file.path] = await file.readAsBytes();
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() => _newImages = [..._newImages, ...toAdd]);
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Không thể chọn ảnh: $error');
+    }
+  }
+
+  bool get _hasUnsavedChanges =>
+      _name.text.trim() != widget.batch.productName.trim() ||
+      _description.text.trim() != widget.batch.description.trim() ||
+      _origin.text.trim() != _initialOrigin ||
+      _cultivationTime.text.trim() != widget.batch.cultivationTime.trim() ||
+      _category != _initialCategory ||
+      _type != _initialType ||
+      (_farmingArea ?? '') != (_initialFarmingArea ?? '') ||
+      _newImages.isNotEmpty ||
+      _existingImages.length != widget.batch.imageUrls.length;
+
+  Future<bool> _confirmDiscard() async {
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Bỏ các thay đổi?'),
+        content: const Text(
+          'Các chỉnh sửa chưa được lưu sẽ bị mất nếu bạn rời khỏi màn hình này.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Ở lại'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Bỏ thay đổi'),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final resolvedAreaId =
+        _areas.any((a) => _areaId(a) == _farmingArea) ? _farmingArea : null;
+    final batchCodeLabel = widget.batch.batchCode.isNotEmpty
+        ? widget.batch.batchCode
+        : widget.batch.batchId;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _saving) return;
+        if (!_hasUnsavedChanges || await _confirmDiscard()) {
+          if (context.mounted && Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(title: const Text('Chỉnh sửa lô')),
       body: GlassPageBackground(
         child: Form(
           key: _formKey,
           child: ListView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 32),
             children: [
-              GlassPanel(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.moss,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppColors.pine.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Row(
                   children: [
-                    const GlassIconCapsule(
-                      icon: Icons.edit_note_rounded,
+                    const Icon(
+                      Icons.qr_code_2_rounded,
                       color: AppColors.pine,
+                      size: 19,
                     ),
-                    const SizedBox(height: 14),
-                    Text(
-                      'Thông tin lô',
-                      style: Theme.of(context).textTheme.headlineSmall,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Mã lô: $batchCodeLabel',
+                        style: const TextStyle(
+                          color: AppColors.forest,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 6),
-                    Text('Mã lô: ${widget.batch.batchId}'),
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               GlassPanel(
                 child: Column(
                   children: [
                     TextFormField(
                       controller: _name,
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
-                        labelText: 'Tên lô / sản phẩm',
+                        labelText: 'Tên lô / sản phẩm *',
                         prefixIcon: Icon(Icons.inventory_2_outlined),
                       ),
                       validator: _required,
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: _category,
-                      decoration: const InputDecoration(
-                        labelText: 'Danh mục',
-                        prefixIcon: Icon(Icons.category_outlined),
-                      ),
-                      items: {
-                        ..._categories,
-                        if (_category.trim().isNotEmpty) _category,
-                      }
-                          .map(
-                            (item) => DropdownMenuItem(
-                              value: item,
-                              child: Text(item),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _category,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Danh mục',
                             ),
-                          )
-                          .toList(),
-                      onChanged: (value) =>
-                          setState(() => _category = value ?? _category),
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: _type,
-                      decoration: const InputDecoration(
-                        labelText: 'Loại sản phẩm',
-                        prefixIcon: Icon(Icons.eco_outlined),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'Plant',
-                          child: Text('Cây trồng'),
+                            items: {
+                              ..._categories,
+                              if (_category.trim().isNotEmpty) _category,
+                            }
+                                .map(
+                                  (item) => DropdownMenuItem(
+                                    value: item,
+                                    child: Text(
+                                      item,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (value) =>
+                                setState(() => _category = value ?? _category),
+                          ),
                         ),
-                        DropdownMenuItem(
-                          value: 'Animal',
-                          child: Text('Vật nuôi'),
-                        ),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _type = value ?? 'Plant'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _origin,
-                      decoration: const InputDecoration(
-                        labelText: 'Xuất xứ',
-                        hintText: 'Để trống nếu đã chọn vùng trồng',
-                        prefixIcon: Icon(Icons.place_outlined),
-                      ),
-                      validator: (value) {
-                        if (_farmingArea != null) return null;
-                        return _required(value);
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      initialValue: _farmingArea,
-                      decoration: InputDecoration(
-                        labelText: _loadingAreas
-                            ? 'Đang tải vùng trồng...'
-                            : 'Vùng trồng',
-                        prefixIcon: const Icon(Icons.landscape_outlined),
-                      ),
-                      items: [
-                        ..._areas.map(
-                          (area) => DropdownMenuItem<String>(
-                            value: _areaId(area),
-                            child: Text(
-                              (area['name'] ?? 'Vùng trồng').toString(),
-                              overflow: TextOverflow.ellipsis,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _type,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Loại',
                             ),
+                            items: const [
+                              DropdownMenuItem(
+                                value: 'Plant',
+                                child: Text('Cây trồng'),
+                              ),
+                              DropdownMenuItem(
+                                value: 'Animal',
+                                child: Text('Vật nuôi'),
+                              ),
+                            ],
+                            onChanged: (value) =>
+                                setState(() => _type = value ?? 'Plant'),
                           ),
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(resolvedAreaId),
+                      initialValue: resolvedAreaId,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: _loadingAreas
+                            ? 'Đang tải vùng trồng...'
+                            : 'Vùng trồng *',
+                        prefixIcon: const Icon(Icons.landscape_outlined),
+                      ),
+                      items: _areas
+                          .map(
+                            (area) => DropdownMenuItem<String>(
+                              value: _areaId(area),
+                              child: Text(
+                                (area['name'] ?? 'Vùng trồng').toString(),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
                       onChanged: _loadingAreas
                           ? null
                           : (value) => setState(() {
@@ -275,7 +418,22 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
+                      controller: _origin,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Xuất xứ',
+                        hintText: 'Để trống nếu đã chọn vùng trồng',
+                        prefixIcon: Icon(Icons.place_outlined),
+                      ),
+                      validator: (value) {
+                        if (_farmingArea != null) return null;
+                        return _required(value);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
                       controller: _cultivationTime,
+                      textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Thời gian canh tác / mùa vụ',
                         hintText: 'VD: Vụ hè thu 2026',
@@ -296,10 +454,11 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 10),
                         Expanded(
                           child: DropdownButtonFormField<String>(
                             initialValue: _unit,
+                            isExpanded: true,
                             decoration: const InputDecoration(
                               labelText: 'Đơn vị',
                             ),
@@ -323,28 +482,51 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
                     TextFormField(
                       controller: _description,
                       minLines: 3,
-                      maxLines: 6,
+                      maxLines: 5,
                       decoration: const InputDecoration(
-                        labelText: 'Mô tả',
+                        labelText: 'Mô tả *',
                         alignLabelWithHint: true,
-                        prefixIcon: Icon(Icons.description_outlined),
                       ),
                       validator: _required,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     _imagePickerField(),
                     if (_error != null) ...[
                       const SizedBox(height: 12),
-                      Text(
-                        _error!,
-                        style: const TextStyle(color: AppColors.danger),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.dangerBg,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _error!,
+                          style: const TextStyle(
+                            color: AppColors.danger,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
                     ],
                     const SizedBox(height: 18),
-                    FilledButton.icon(
-                      onPressed: _saving ? null : _save,
-                      icon: const Icon(Icons.save_outlined),
-                      label: Text(_saving ? 'Đang lưu...' : 'Lưu thay đổi'),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        onPressed: _saving ? null : _save,
+                        icon: _saving
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : const Icon(Icons.save_outlined),
+                        label: Text(_saving ? 'Đang lưu...' : 'Lưu thay đổi'),
+                      ),
                     ),
                   ],
                 ),
@@ -353,16 +535,12 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
           ),
         ),
       ),
+    ),
     );
   }
 
   String? _required(String? value) =>
       value == null || value.trim().isEmpty ? 'Vui lòng nhập thông tin' : null;
-
-  String _formatQuantity(double value) {
-    if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-    return value.toString();
-  }
 
   String? _areaAddress(String? areaId) {
     if (areaId == null || areaId.isEmpty) return null;
@@ -379,56 +557,131 @@ class _EditProductScreenState extends ConsumerState<EditProductScreen> {
 
   Widget _imagePickerField() {
     final count = _existingImages.length + _newImages.length;
-    return InputDecorator(
-      decoration: const InputDecoration(
-        labelText: 'Ảnh lô',
-        prefixIcon: Icon(Icons.image_outlined),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  count == 0 ? 'Chưa có ảnh' : 'Đang có $count/5 ảnh',
-                  overflow: TextOverflow.ellipsis,
-                ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Ảnh lô ($count/5)',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-              TextButton.icon(
-                onPressed: count >= 5 ? null : _pickImages,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: const Text('Thêm ảnh'),
-              ),
-            ],
-          ),
-          Wrap(
-            spacing: 8,
-            children: [
-              for (var i = 0; i < _existingImages.length; i++)
-                InputChip(
-                  label: Text(_existingImages[i].split('/').last),
-                  onDeleted: () => setState(
-                    () => _existingImages = [
-                      for (var j = 0; j < _existingImages.length; j++)
-                        if (j != i) _existingImages[j],
-                    ],
+            ),
+            TextButton.icon(
+              onPressed: count >= 5 ? null : _pickImages,
+              icon: const Icon(Icons.add_photo_alternate_outlined, size: 19),
+              label: const Text('Thêm ảnh'),
+            ),
+          ],
+        ),
+        if (count > 0) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 88,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (var i = 0; i < _existingImages.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _RemovableThumb(
+                      child: Image.network(
+                        _existingImages[i],
+                        width: 88,
+                        height: 88,
+                        fit: BoxFit.cover,
+                        cacheWidth: 264,
+                        loadingBuilder: (_, child, progress) =>
+                            progress == null
+                            ? child
+                            : Container(
+                                width: 88,
+                                height: 88,
+                                color: AppColors.moss,
+                                alignment: Alignment.center,
+                                child: const Icon(
+                                  Icons.image_outlined,
+                                  color: AppColors.pine,
+                                ),
+                              ),
+                        errorBuilder: (_, _, _) => Container(
+                          width: 88,
+                          height: 88,
+                          color: AppColors.surfaceSubtle,
+                          child: const Icon(Icons.broken_image_outlined),
+                        ),
+                      ),
+                      onRemove: () => setState(
+                        () => _existingImages = [
+                          for (var j = 0; j < _existingImages.length; j++)
+                            if (j != i) _existingImages[j],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              for (var i = 0; i < _newImages.length; i++)
-                InputChip(
-                  label: Text(_newImages[i].name),
-                  onDeleted: () => setState(
-                    () => _newImages = [
-                      for (var j = 0; j < _newImages.length; j++)
-                        if (j != i) _newImages[j],
-                    ],
+                for (var i = 0; i < _newImages.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _RemovableThumb(
+                      child: _newBytesCache[_newImages[i].path] != null
+                          ? Image.memory(
+                              _newBytesCache[_newImages[i].path]!,
+                              width: 88,
+                              height: 88,
+                              fit: BoxFit.cover,
+                            )
+                          : Container(
+                              width: 88,
+                              height: 88,
+                              color: AppColors.surfaceSubtle,
+                              child: const Icon(Icons.image_outlined),
+                            ),
+                      onRemove: () => setState(
+                        () => _newImages = [
+                          for (var j = 0; j < _newImages.length; j++)
+                            if (j != i) _newImages[j],
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ],
-      ),
+      ],
+    );
+  }
+}
+
+class _RemovableThumb extends StatelessWidget {
+  const _RemovableThumb({required this.child, required this.onRemove});
+
+  final Widget child;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        ClipRRect(borderRadius: BorderRadius.circular(12), child: child),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: Material(
+            color: Colors.black.withValues(alpha: 0.65),
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onRemove,
+              child: const Padding(
+                padding: EdgeInsets.all(4),
+                child: Icon(Icons.close_rounded, size: 15, color: Colors.white),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

@@ -1,5 +1,4 @@
 import 'package:app/core/theme.dart';
-import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/material.dart';
 
 class BlockchainBadge extends StatelessWidget {
@@ -15,54 +14,61 @@ class BlockchainBadge extends StatelessWidget {
         icon: Icons.verified_rounded,
         label: 'Đã xác nhận',
         fg: AppColors.pine,
+        bg: AppColors.moss,
       ),
       'failed' => (
         icon: Icons.error_outline_rounded,
         label: 'Thất bại',
         fg: AppColors.danger,
+        bg: AppColors.dangerBg,
+      ),
+      'skipped' => (
+        icon: Icons.inventory_2_outlined,
+        label: 'Lưu nội bộ',
+        fg: AppColors.muted,
+        bg: AppColors.surfaceSubtle,
       ),
       _ => (
         icon: Icons.schedule_rounded,
         label: 'Đang chờ',
-        fg: const Color(0xFFB37510),
+        fg: AppColors.warning,
+        bg: AppColors.warningBg,
       ),
     };
 
-    return GlassPanel(
-      radius: 999,
-      blur: 16,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      colors: [
-        Colors.white.withValues(alpha: 0.32),
-        Colors.white.withValues(alpha: 0.14),
-      ],
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: config.bg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: config.fg.withValues(alpha: 0.2)),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(config.icon, size: 14, color: config.fg),
-          const SizedBox(width: 6),
+          const SizedBox(width: 5),
           Text(
             config.label,
             style: TextStyle(
               color: config.fg,
               fontWeight: FontWeight.w800,
-              fontSize: 11,
-              letterSpacing: 0.2,
+              fontSize: 11.5,
             ),
           ),
           if (txHash != null && txHash!.isNotEmpty) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 7),
             Container(
               width: 1,
-              height: 12,
-              color: config.fg.withValues(alpha: 0.22),
+              height: 11,
+              color: config.fg.withValues(alpha: 0.28),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 7),
             Text(
               _minify(txHash!),
               style: TextStyle(
                 color: config.fg,
-                fontSize: 10,
+                fontSize: 10.5,
                 fontWeight: FontWeight.w700,
                 fontFamily: 'monospace',
               ),

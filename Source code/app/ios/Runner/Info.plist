@@ -3,7 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>AgriTrace cần dùng camera để chụp ảnh lá cây phục vụ nhận diện bệnh.</string>
+	<string>AgriTrace cần dùng camera để quét mã QR, phát camera và chụp ảnh lá cây phục vụ nhận diện bệnh.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>AgriTrace cần quyền micro khi quay video minh chứng nhật ký canh tác.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>AgriTrace cần truy cập thư viện ảnh để chọn ảnh cây trồng phục vụ nhận diện bệnh.</string>
 	<key>NSLocalNetworkUsageDescription</key>
@@ -20,7 +22,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>App</string>
+	<string>AgriTrace</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

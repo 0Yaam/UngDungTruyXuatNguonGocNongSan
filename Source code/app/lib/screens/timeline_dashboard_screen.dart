@@ -1,10 +1,16 @@
+import 'dart:convert';
+
+import 'package:app/core/api_client.dart';
 import 'package:app/core/router.dart';
 import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
+import 'package:app/models/product.dart';
 import 'package:app/providers/providers.dart';
+import 'package:app/utils/trace_formatters.dart';
 import 'package:app/widgets/live_camera_section.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -40,47 +46,84 @@ class _TimelineDashboardScreenState
     super.dispose();
   }
 
-  void _loadBatch() {
-    final value = _batchController.text.trim();
+  void _loadBatch([String? resolvedIdentifier]) {
+    final value = (resolvedIdentifier ?? _batchController.text).trim();
     if (value.isEmpty) return;
-    setState(() => _activeBatchId = value);
+    FocusScope.of(context).unfocus();
+    Navigator.pushNamed(
+      context,
+      '${AppRouter.trace}?productId=${Uri.encodeQueryComponent(value)}',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final activeBatchId = _activeBatchId;
+    final hasBatch = activeBatchId != null && activeBatchId.isNotEmpty;
+    final authData = ref.watch(authStateProvider);
+    final role = (authData?['user']?['role'] ?? authData?['role'] ?? '')
+        .toString()
+        .toLowerCase();
+    final canAddEvent = const {'admin', 'manager', 'farmer'}.contains(role);
 
     return Scaffold(
-      backgroundColor: const Color(0xFFF7FAF2),
+      backgroundColor: AppColors.canvas,
       appBar: AppBar(
-        title: const Text('Dòng thời gian truy xuất'),
+        automaticallyImplyLeading: Navigator.canPop(context),
+        title: Text(hasBatch ? 'Dòng thời gian truy xuất' : 'Tra cứu nguồn gốc'),
         actions: [
-          IconButton(
-            onPressed: activeBatchId == null || activeBatchId.isEmpty
-                ? null
-                : () => ref.invalidate(batchTimelineProvider(activeBatchId)),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
+          if (hasBatch) ...[
+            if (canAddEvent)
+              ref.watch(batchTimelineProvider(activeBatchId)).maybeWhen(
+                data: (batch) =>
+                    batch.status != 'completed' && batch.status != 'recalled'
+                        ? IconButton(
+                            tooltip: 'Thêm nhật ký',
+                            onPressed: () => Navigator.pushNamed(
+                              context,
+                              '${AppRouter.addEvent}?batchId=${Uri.encodeQueryComponent(batch.batchId)}',
+                            ),
+                            icon: const Icon(Icons.add_circle_outline_rounded),
+                          )
+                        : const SizedBox.shrink(),
+                orElse: () => const SizedBox.shrink(),
+              ),
+            IconButton(
+              tooltip: 'Làm mới',
+              onPressed: () =>
+                  ref.invalidate(batchTimelineProvider(activeBatchId)),
+              icon: const Icon(Icons.refresh_rounded),
+            ),
+          ],
         ],
       ),
       body: SafeArea(
         top: false,
-        child: activeBatchId == null || activeBatchId.isEmpty
+        child: !hasBatch
             ? _LookupEmptyState(
                 controller: _batchController,
                 onSubmit: _loadBatch,
               )
             : ref.watch(batchTimelineProvider(activeBatchId)).when(
-                  loading: () => const Center(child: CircularProgressIndicator()),
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
                   error: (error, _) => _DashboardErrorState(
-                    message: 'Không tải được thông tin truy xuất.\n$error',
+                    message:
+                        'Không tải được thông tin truy xuất.\n${error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '')}',
                     onRetry: () =>
                         ref.invalidate(batchTimelineProvider(activeBatchId)),
                   ),
                   data: (batch) => _TraceDashboard(
                     batch: batch,
-                    controller: _batchController,
-                    onSubmit: _loadBatch,
+                    canRetryBlockchain: canAddEvent,
+                    onRefresh: () async {
+                      ref.invalidate(batchTimelineProvider(activeBatchId));
+                      try {
+                        await ref.read(
+                          batchTimelineProvider(activeBatchId).future,
+                        );
+                      } catch (_) {}
+                    },
                   ),
                 ),
       ),
@@ -88,27 +131,62 @@ class _TimelineDashboardScreenState
   }
 }
 
-class _TraceDashboard extends StatefulWidget {
+class _TraceDashboard extends ConsumerStatefulWidget {
   const _TraceDashboard({
     required this.batch,
-    required this.controller,
-    required this.onSubmit,
+    required this.canRetryBlockchain,
+    required this.onRefresh,
   });
 
   final Batch batch;
-  final TextEditingController controller;
-  final VoidCallback onSubmit;
+  final bool canRetryBlockchain;
+  final Future<void> Function() onRefresh;
 
   @override
-  State<_TraceDashboard> createState() => _TraceDashboardState();
+  ConsumerState<_TraceDashboard> createState() => _TraceDashboardState();
 }
 
-class _TraceDashboardState extends State<_TraceDashboard> {
+class _TraceDashboardState extends ConsumerState<_TraceDashboard> {
+  final TextEditingController _searchController = TextEditingController();
   int _selectedTab = 1;
   String _query = '';
   String _typeFilter = 'ALL';
   String _statusFilter = 'ALL';
+  bool _filtersExpanded = false;
   String? _selectedEventId;
+  bool _retrying = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _retryBlockchain(BatchEvent event) async {
+    if (_retrying) return;
+    setState(() => _retrying = true);
+    try {
+      await ref.read(batchServiceProvider).retryBlockchainEvent(event.id);
+      ref.invalidate(batchTimelineProvider(widget.batch.batchId));
+      ref.invalidate(fullTraceProvider(widget.batch.batchId));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Đã gửi lại sự kiện lên blockchain.')),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error.toString().replaceFirst(RegExp(r'^Exception:\s*'), ''),
+          ),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _retrying = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -116,61 +194,115 @@ class _TraceDashboardState extends State<_TraceDashboard> {
       ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
     final availableTypes =
         allEvents.map((event) => event.actionType).toSet().toList()..sort();
+    final safeTypeFilter =
+        _typeFilter == 'ALL' || availableTypes.contains(_typeFilter)
+            ? _typeFilter
+            : 'ALL';
+    final hasActiveFilter =
+        _query.trim().isNotEmpty ||
+        safeTypeFilter != 'ALL' ||
+        _statusFilter != 'ALL';
     final events = allEvents.where((event) {
-      final matchesType = _typeFilter == 'ALL' || event.actionType == _typeFilter;
+      final matchesType =
+          safeTypeFilter == 'ALL' || event.actionType == safeTypeFilter;
       final matchesStatus =
           _statusFilter == 'ALL' || event.onChainStatus == _statusFilter;
       final text = [
-        _labelForAction(event.actionType),
+        actionTypeLabel(event.actionType),
         event.note,
         event.actor ?? '',
-        event.details.entries.map((entry) => '${entry.key} ${entry.value}').join(' '),
+        readableTraceDetails(event.details)
+            .map((entry) => '${entry.$1} ${entry.$2}')
+            .join(' '),
       ].join(' ').toLowerCase();
       return matchesType &&
           matchesStatus &&
-          (_query.trim().isEmpty || text.contains(_query.trim().toLowerCase()));
+          (_query.trim().isEmpty ||
+              text.contains(_query.trim().toLowerCase()));
     }).toList();
     final selectedEvent = _selectedEvent(events);
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-      children: [
-        _ProductHeaderCard(batch: widget.batch),
-        const SizedBox(height: 14),
-        _TraceTabs(
-          selectedIndex: _selectedTab,
-          onChanged: (value) => setState(() => _selectedTab = value),
-        ),
-        const SizedBox(height: 14),
-        _FilterCard(
-          controller: widget.controller,
-          availableTypes: availableTypes,
-          typeFilter: _typeFilter,
-          statusFilter: _statusFilter,
-          onQueryChanged: (value) => setState(() => _query = value),
-          onTypeChanged: (value) => setState(() => _typeFilter = value),
-          onStatusChanged: (value) => setState(() => _statusFilter = value),
-          onSubmit: widget.onSubmit,
-        ),
-        const SizedBox(height: 14),
-        if (_selectedTab == 0)
-          _OverviewPanel(batch: widget.batch, events: allEvents)
-        else if (_selectedTab == 2)
-          LiveCameraSection(cameras: widget.batch.liveCameras)
-        else if (_selectedTab == 3)
-          _EvidencePanel(events: allEvents)
-        else ...[
-          _HorizontalTimeline(
-            events: events,
-            selectedEventId: selectedEvent?.id,
-            onSelected: (event) => setState(() => _selectedEventId = event.id),
+    return RefreshIndicator(
+      onRefresh: widget.onRefresh,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        children: [
+          _ProductHeaderCard(batch: widget.batch),
+          const SizedBox(height: 12),
+          _TraceTabs(
+            selectedIndex: _selectedTab,
+            onChanged: (value) => setState(() => _selectedTab = value),
           ),
-          const SizedBox(height: 14),
-          if (selectedEvent != null) _EventDetailCard(event: selectedEvent),
-          const SizedBox(height: 14),
-          LiveCameraSection(cameras: widget.batch.liveCameras),
+          const SizedBox(height: 12),
+          if (_selectedTab == 0)
+            _OverviewPanel(batch: widget.batch, events: allEvents)
+          else if (_selectedTab == 2)
+            widget.batch.liveCameras.isEmpty
+                ? const _SoftCard(
+                    padding: EdgeInsets.all(20),
+                    child: Row(
+                      children: [
+                        Icon(Icons.videocam_off_outlined, color: AppColors.muted),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Lô nông sản này chưa gắn camera trực tiếp.',
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                : LiveCameraSection(
+                    cameras: widget.batch.liveCameras,
+                    showHeader: false,
+                  )
+          else if (_selectedTab == 3)
+            _EvidencePanel(events: allEvents)
+          else ...[
+            _FilterBar(
+              controller: _searchController,
+              expanded: _filtersExpanded || hasActiveFilter,
+              hasActiveFilter: hasActiveFilter,
+              availableTypes: availableTypes,
+              typeFilter: safeTypeFilter,
+              statusFilter: _statusFilter,
+              onToggleExpand: () =>
+                  setState(() => _filtersExpanded = !_filtersExpanded),
+              onReset: () {
+                _searchController.clear();
+                setState(() {
+                  _query = '';
+                  _typeFilter = 'ALL';
+                  _statusFilter = 'ALL';
+                });
+              },
+              onQueryChanged: (value) => setState(() => _query = value),
+              onTypeChanged: (value) => setState(() => _typeFilter = value),
+              onStatusChanged: (value) => setState(() => _statusFilter = value),
+            ),
+            const SizedBox(height: 12),
+            _HorizontalTimeline(
+              events: events,
+              selectedEventId: selectedEvent?.id,
+              onSelected: (event) =>
+                  setState(() => _selectedEventId = event.id),
+            ),
+            const SizedBox(height: 12),
+            if (selectedEvent != null)
+              _EventDetailCard(
+                event: selectedEvent,
+                canRetry:
+                    widget.canRetryBlockchain &&
+                    selectedEvent.actionType != 'STATUS_UPDATE' &&
+                    (selectedEvent.onChainStatus == 'failed' ||
+                        selectedEvent.onChainStatus == 'skipped'),
+                retrying: _retrying,
+                onRetry: () => _retryBlockchain(selectedEvent),
+              ),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -179,7 +311,7 @@ class _TraceDashboardState extends State<_TraceDashboard> {
     for (final event in events) {
       if (event.id == _selectedEventId) return event;
     }
-    return events.length >= 3 ? events[2] : events.last;
+    return events.last;
   }
 }
 
@@ -190,84 +322,140 @@ class _ProductHeaderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final batchCode = batch.batchCode.isNotEmpty ? batch.batchCode : batch.batchId;
+    final batchCode = batch.batchCode.isNotEmpty
+        ? batch.batchCode
+        : batch.batchId;
+    final isRecalled = batch.status == 'recalled';
+    final isDraft = batch.status == 'draft';
 
-    return _SoftCard(
-      padding: const EdgeInsets.all(14),
-      color: const Color(0xFFF0FAEF),
-      borderColor: const Color(0xFFC6E4C4),
-      child: Row(
-        children: [
-          _ProductImage(batch: batch),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  batch.productName.isEmpty ? 'Lô nông sản' : batch.productName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: AppColors.ink,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w900,
-                    height: 1.08,
-                  ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 360;
+        return _SoftCard(
+          padding: const EdgeInsets.all(12),
+          color: isRecalled
+              ? AppColors.dangerBg
+              : isDraft
+              ? const Color(0xFFFFFBEB)
+              : AppColors.surface,
+          borderColor: isRecalled
+              ? const Color(0xFFFCA5A5)
+              : isDraft
+              ? const Color(0xFFFCD34D)
+              : AppColors.border,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _ProductImage(
+                batch: batch,
+                width: compact ? 74 : 84,
+                height: compact ? 74 : 84,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      batch.productName.isEmpty
+                          ? 'Lô nông sản'
+                          : batch.productName,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.ink,
+                        fontSize: compact ? 16 : 17.5,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    _MetaLine(
+                      icon: Icons.qr_code_2_rounded,
+                      label: batchCode,
+                    ),
+                    const SizedBox(height: 8),
+                    _StatusChip(
+                      label: productStatusLabel(batch.status),
+                      color: isRecalled
+                          ? AppColors.danger
+                          : isDraft
+                          ? AppColors.warning
+                          : AppColors.pine,
+                      icon: isRecalled
+                          ? Icons.warning_amber_rounded
+                          : isDraft
+                          ? Icons.edit_note_rounded
+                          : Icons.check_circle_outline_rounded,
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 10),
-                _MetaLine(
-                  icon: Icons.copy_rounded,
-                  label: batchCode,
+              ),
+              const SizedBox(width: 8),
+              if (isDraft)
+                _DraftQrPlaceholder(compact: compact)
+              else
+                _QrPreview(
+                  batch: batch,
+                  data: batch.batchId,
+                  compact: compact,
                 ),
-                const SizedBox(height: 12),
-                const _StatusChip(label: 'Đã xác thực'),
-              ],
-            ),
+            ],
           ),
-          const SizedBox(width: 10),
-          _QrPreview(batch: batch, data: batchCode),
-        ],
-      ),
+        );
+      },
     );
   }
 }
 
 class _ProductImage extends StatelessWidget {
-  const _ProductImage({required this.batch});
+  const _ProductImage({
+    required this.batch,
+    this.width = 84,
+    this.height = 84,
+  });
 
   final Batch batch;
+  final double width;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final url = batch.imageUrls.isNotEmpty ? batch.imageUrls.first : '';
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(12),
       child: SizedBox(
-        width: 126,
-        height: 118,
+        width: width,
+        height: height,
         child: url.isEmpty
-            ? const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [Color(0xFFDFF4D4), Color(0xFFFFE7A8)],
-                  ),
-                ),
-                child: Icon(Icons.spa_rounded, color: AppColors.pine, size: 46),
+            ? const ColoredBox(
+                color: AppColors.moss,
+                child: Icon(Icons.spa_rounded, color: AppColors.pine, size: 32),
               )
-            : Image.network(
-                url,
-                fit: BoxFit.cover,
-                errorBuilder: (context, error, stackTrace) => const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [Color(0xFFDFF4D4), Color(0xFFFFE7A8)],
+            : ColoredBox(
+                color: AppColors.moss,
+                child: Image.network(
+                  url,
+                  fit: BoxFit.cover,
+                  cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                      .round()
+                      .clamp(120, 360),
+                  loadingBuilder: (_, child, progress) => progress == null
+                      ? child
+                      : const Center(
+                          child: Icon(
+                            Icons.spa_outlined,
+                            color: AppColors.pine,
+                            size: 26,
+                          ),
+                        ),
+                  errorBuilder: (_, _, _) => const ColoredBox(
+                    color: AppColors.moss,
+                    child: Icon(
+                      Icons.image_not_supported_outlined,
+                      color: AppColors.pine,
                     ),
-                  ),
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    color: AppColors.pine,
                   ),
                 ),
               ),
@@ -276,47 +464,209 @@ class _ProductImage extends StatelessWidget {
   }
 }
 
-class _QrPreview extends StatelessWidget {
-  const _QrPreview({required this.batch, required this.data});
+class _DraftQrPlaceholder extends StatelessWidget {
+  const _DraftQrPlaceholder({this.compact = false});
 
-  final Batch batch;
-  final String data;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(12),
-          child: Container(
-            width: 82,
-            height: 82,
-            color: Colors.white,
-            padding: const EdgeInsets.all(6),
-            child: batch.qrCodeUrl.isNotEmpty
-                ? Image.network(
-                    batch.qrCodeUrl,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) =>
-                        QrImageView(data: data, padding: EdgeInsets.zero),
-                  )
-                : QrImageView(data: data, padding: EdgeInsets.zero),
+    final boxSize = compact ? 66.0 : 74.0;
+    return InkWell(
+      onTap: () => showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Lô đang ở trạng thái bản nháp'),
+          content: const Text(
+            'Mã QR truy xuất công khai chỉ có hiệu lực sau khi lô được kích hoạt sang trạng thái Đang theo dõi.',
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Đã hiểu'),
+            ),
+          ],
         ),
-        const SizedBox(height: 8),
-        SizedBox(
-          width: 82,
-          height: 38,
-          child: FilledButton(
-            onPressed: () {},
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.pine,
-              padding: EdgeInsets.zero,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+      ),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        width: boxSize,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.warningBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.45)),
+        ),
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.qr_code_2_rounded, color: AppColors.warning, size: 24),
+            SizedBox(height: 5),
+            Text(
+              'QR bản nháp',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppColors.warning,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w800,
+                height: 1.2,
               ),
             ),
-            child: const Text('Xem QR', style: TextStyle(fontSize: 12)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QrPreview extends StatelessWidget {
+  const _QrPreview({
+    required this.batch,
+    required this.data,
+    this.compact = false,
+  });
+
+  final Batch batch;
+  final String data;
+  final bool compact;
+
+  Widget _buildQrImage({required double size}) {
+    final qrUrl = batch.qrCodeUrl.trim();
+    if (qrUrl.startsWith('data:image')) {
+      try {
+        final bytes = base64Decode(qrUrl.split(',').last);
+        return Image.memory(bytes, width: size, height: size, fit: BoxFit.contain);
+      } catch (_) {}
+    } else if (qrUrl.isNotEmpty) {
+      final resolvedUrl = resolveMediaUrl(qrUrl);
+      return Image.network(
+        resolvedUrl,
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) =>
+            QrImageView(data: data, size: size, padding: EdgeInsets.zero),
+      );
+    }
+    return QrImageView(data: data, size: size, padding: EdgeInsets.zero);
+  }
+
+  void _showQrDialog(BuildContext context) {
+    final code = batch.batchCode.isNotEmpty ? batch.batchCode : batch.batchId;
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        insetPadding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  batch.productName.isEmpty
+                      ? 'Mã QR lô hàng'
+                      : batch.productName,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: SizedBox(
+                    width: 200,
+                    height: 200,
+                    child: _buildQrImage(size: 200),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SelectableText(
+                  code,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  batch.batchId,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: AppColors.muted,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: code));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Đã sao chép mã lô.')),
+                        );
+                      },
+                      child: const Text('Sao chép mã'),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text('Đóng'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final boxSize = compact ? 64.0 : 72.0;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          onTap: () => _showQrDialog(context),
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: boxSize,
+            height: boxSize,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: _buildQrImage(size: boxSize - 10),
+          ),
+        ),
+        const SizedBox(height: 6),
+        SizedBox(
+          width: boxSize,
+          height: 30,
+          child: FilledButton(
+            onPressed: () => _showQrDialog(context),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 30),
+              padding: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text('Xem QR', style: TextStyle(fontSize: 11.5)),
           ),
         ),
       ],
@@ -331,16 +681,21 @@ class _TraceTabs extends StatelessWidget {
   final ValueChanged<int> onChanged;
 
   static const _tabs = [
-    (Icons.home_outlined, 'Tổng quan'),
+    (Icons.info_outline_rounded, 'Tổng quan'),
     (Icons.timeline_rounded, 'Timeline'),
-    (Icons.camera_alt_outlined, 'Camera'),
-    (Icons.image_outlined, 'Minh chứng'),
+    (Icons.videocam_outlined, 'Camera'),
+    (Icons.photo_library_outlined, 'Minh chứng'),
   ];
 
   @override
   Widget build(BuildContext context) {
-    return _SoftCard(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
       child: Row(
         children: [
           for (var index = 0; index < _tabs.length; index++)
@@ -373,133 +728,207 @@ class _TraceTabItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? AppColors.pine : AppColors.muted;
-
-    return InkWell(
-      onTap: onTap,
-      child: SizedBox(
-        height: 62,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, color: color, size: 25),
-            const SizedBox(height: 5),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
-                fontSize: 12,
-                fontWeight: selected ? FontWeight.w900 : FontWeight.w700,
+    return Material(
+      color: selected ? AppColors.pine : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                color: selected ? Colors.white : AppColors.muted,
+                size: 19,
               ),
-            ),
-            const SizedBox(height: 5),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              width: selected ? 34 : 0,
-              height: 3,
-              decoration: BoxDecoration(
-                color: selected ? AppColors.pine : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
+              const SizedBox(height: 3),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: selected ? Colors.white : AppColors.muted,
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _FilterCard extends StatelessWidget {
-  const _FilterCard({
+class _FilterBar extends StatelessWidget {
+  const _FilterBar({
     required this.controller,
+    required this.expanded,
+    required this.hasActiveFilter,
     required this.availableTypes,
     required this.typeFilter,
     required this.statusFilter,
+    required this.onToggleExpand,
+    required this.onReset,
     required this.onQueryChanged,
     required this.onTypeChanged,
     required this.onStatusChanged,
-    required this.onSubmit,
   });
 
   final TextEditingController controller;
+  final bool expanded;
+  final bool hasActiveFilter;
   final List<String> availableTypes;
   final String typeFilter;
   final String statusFilter;
+  final VoidCallback onToggleExpand;
+  final VoidCallback onReset;
   final ValueChanged<String> onQueryChanged;
   final ValueChanged<String> onTypeChanged;
   final ValueChanged<String> onStatusChanged;
-  final VoidCallback onSubmit;
 
   @override
   Widget build(BuildContext context) {
     return _SoftCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(10),
       child: Column(
         children: [
-          TextField(
-            controller: controller,
-            onChanged: onQueryChanged,
-            onSubmitted: (_) => onSubmit(),
-            decoration: const InputDecoration(
-              labelText: 'Tìm kiếm nhật ký',
-              prefixIcon: Icon(Icons.search_rounded),
-            ),
-          ),
-          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
-                child: DropdownButtonFormField<String>(
-                  initialValue: typeFilter,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Công đoạn',
-                    prefixIcon: Icon(Icons.category_rounded),
+                child: TextField(
+                  controller: controller,
+                  onChanged: onQueryChanged,
+                  decoration: InputDecoration(
+                    hintText: 'Tìm trong nhật ký...',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    suffixIcon: controller.text.isEmpty
+                        ? null
+                        : IconButton(
+                            onPressed: () {
+                              controller.clear();
+                              onQueryChanged('');
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
                   ),
-                  items: [
-                    const DropdownMenuItem(
-                      value: 'ALL',
-                      child: Text('Tất cả công đoạn'),
-                    ),
-                    ...availableTypes.map(
-                      (type) => DropdownMenuItem(
-                        value: type,
-                        child: Text(_labelForAction(type)),
-                      ),
-                    ),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) onTypeChanged(value);
-                  },
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: DropdownButtonFormField<String>(
-                  initialValue: statusFilter,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Trạng thái',
-                    prefixIcon: Icon(Icons.verified_rounded),
-                  ),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'ALL',
-                      child: Text('Tất cả trạng thái'),
+              const SizedBox(width: 8),
+              Material(
+                color: hasActiveFilter ? AppColors.moss : AppColors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: onToggleExpand,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Icon(
+                      expanded
+                          ? Icons.filter_alt_rounded
+                          : Icons.tune_rounded,
+                      color: hasActiveFilter ? AppColors.pine : AppColors.ink,
+                      size: 20,
                     ),
-                    DropdownMenuItem(value: 'confirmed', child: Text('Đã xác nhận')),
-                    DropdownMenuItem(value: 'pending', child: Text('Đang chờ')),
-                    DropdownMenuItem(value: 'failed', child: Text('Thất bại')),
-                  ],
-                  onChanged: (value) {
-                    if (value != null) onStatusChanged(value);
-                  },
+                  ),
                 ),
               ),
             ],
           ),
+          if (expanded) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey('type_$typeFilter'),
+                    initialValue: typeFilter,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Công đoạn',
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: 'ALL',
+                        child: Text('Tất cả', overflow: TextOverflow.ellipsis),
+                      ),
+                      ...availableTypes.map(
+                        (type) => DropdownMenuItem(
+                          value: type,
+                          child: Text(
+                            actionTypeLabel(type),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) onTypeChanged(value);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    key: ValueKey('status_$statusFilter'),
+                    initialValue: statusFilter,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Blockchain',
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'ALL',
+                        child: Text('Tất cả', overflow: TextOverflow.ellipsis),
+                      ),
+                      DropdownMenuItem(
+                        value: 'confirmed',
+                        child: Text('Đã xác nhận'),
+                      ),
+                      DropdownMenuItem(value: 'pending', child: Text('Đang chờ')),
+                      DropdownMenuItem(value: 'failed', child: Text('Thất bại')),
+                      DropdownMenuItem(
+                        value: 'skipped',
+                        child: Text('Lưu nội bộ'),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) onStatusChanged(value);
+                    },
+                  ),
+                ),
+              ],
+            ),
+            if (hasActiveFilter)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: onReset,
+                  child: const Text('Xóa bộ lọc'),
+                ),
+              ),
+          ],
         ],
       ),
     );
@@ -532,14 +961,15 @@ class _HorizontalTimelineState extends State<_HorizontalTimeline> {
 
   @override
   Widget build(BuildContext context) {
-    final visibleEvents = widget.events.isEmpty
-        ? <BatchEvent>[]
-        : widget.events.take(8).toList();
+    final visibleEvents = widget.events;
 
     return _SoftCard(
-      padding: const EdgeInsets.fromLTRB(12, 18, 12, 10),
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
       child: visibleEvents.isEmpty
-          ? const Text('Không có nhật ký phù hợp với bộ lọc hiện tại.')
+          ? const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('Không có nhật ký phù hợp với bộ lọc hiện tại.'),
+            )
           : ScrollConfiguration(
               behavior: const MaterialScrollBehavior().copyWith(
                 dragDevices: {
@@ -551,9 +981,8 @@ class _HorizontalTimelineState extends State<_HorizontalTimeline> {
               ),
               child: Scrollbar(
                 controller: _controller,
-                thumbVisibility: true,
-                trackVisibility: true,
-                thickness: 4,
+                thumbVisibility: visibleEvents.length > 3,
+                thickness: 3.5,
                 radius: const Radius.circular(999),
                 child: SingleChildScrollView(
                   controller: _controller,
@@ -562,8 +991,9 @@ class _HorizontalTimelineState extends State<_HorizontalTimeline> {
                     parent: AlwaysScrollableScrollPhysics(),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 10),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         for (
                           var index = 0;
@@ -575,16 +1005,15 @@ class _HorizontalTimelineState extends State<_HorizontalTimeline> {
                             selected:
                                 visibleEvents[index].id ==
                                 widget.selectedEventId,
-                            completed: index < visibleEvents.length - 1,
                             onTap: () => widget.onSelected(visibleEvents[index]),
                           ),
                           if (index < visibleEvents.length - 1)
                             Container(
-                              width: 44,
-                              height: 4,
-                              margin: const EdgeInsets.only(bottom: 42),
+                              width: 28,
+                              height: 3,
+                              margin: const EdgeInsets.only(top: 25),
                               decoration: BoxDecoration(
-                                color: AppColors.pine.withValues(alpha: 0.36),
+                                color: AppColors.pine.withValues(alpha: 0.35),
                                 borderRadius: BorderRadius.circular(999),
                               ),
                             ),
@@ -598,61 +1027,68 @@ class _HorizontalTimelineState extends State<_HorizontalTimeline> {
     );
   }
 }
+
 class _TimelineStep extends StatelessWidget {
   const _TimelineStep({
     required this.event,
     required this.selected,
-    required this.completed,
     required this.onTap,
   });
 
   final BatchEvent event;
   final bool selected;
-  final bool completed;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? const Color(0xFFD99A14) : AppColors.pine;
+    final color = selected ? AppColors.pine : AppColors.muted;
 
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(14),
       child: SizedBox(
-        width: 88,
+        width: 82,
         child: Column(
           children: [
-            Container(
-              width: selected ? 70 : 62,
-              height: selected ? 70 : 62,
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 52,
+              height: 52,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: selected ? Colors.white : AppColors.moss,
-                border: Border.all(color: color, width: selected ? 3 : 1.4),
+                color: selected ? AppColors.pine : AppColors.moss,
+                border: Border.all(
+                  color: selected ? AppColors.forest : AppColors.pine.withValues(alpha: 0.3),
+                  width: selected ? 2.2 : 1.2,
+                ),
               ),
-              child: Icon(_iconForAction(event.actionType), color: color, size: 29),
+              child: Icon(
+                _iconForAction(event.actionType),
+                color: selected ? Colors.white : AppColors.pine,
+                size: 24,
+              ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
-              _labelForAction(event.actionType),
+              actionTypeLabel(event.actionType),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: selected ? AppColors.pine : AppColors.ink,
-                fontSize: 12,
-                fontWeight: FontWeight.w900,
-                height: 1.1,
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w700,
+                height: 1.15,
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 3),
             Text(
-              DateFormat('dd/MM/yyyy\nHH:mm').format(event.createdAt),
+              DateFormat('dd/MM\nHH:mm').format(event.createdAt),
               textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: AppColors.muted,
-                fontSize: 11,
-                height: 1.25,
+              style: TextStyle(
+                color: color,
+                fontSize: 10.5,
+                height: 1.2,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -664,17 +1100,36 @@ class _TimelineStep extends StatelessWidget {
 }
 
 class _EventDetailCard extends StatelessWidget {
-  const _EventDetailCard({required this.event});
+  const _EventDetailCard({
+    required this.event,
+    required this.canRetry,
+    required this.retrying,
+    required this.onRetry,
+  });
 
   final BatchEvent event;
+  final bool canRetry;
+  final bool retrying;
+  final VoidCallback onRetry;
+
+  void _copy(BuildContext context, String label, String value) {
+    Clipboard.setData(ClipboardData(text: value));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Đã sao chép $label')),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final statusColor = _statusColor(event.onChainStatus);
-    final details = _readableDetails(event.details);
+    final details = readableTraceDetails(event.details);
+    final hasChainTrace =
+        (event.transactionHash?.isNotEmpty == true) ||
+        (event.dataHash?.isNotEmpty == true) ||
+        event.blockNumber != null;
 
     return _SoftCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -685,93 +1140,220 @@ class _EventDetailCard extends StatelessWidget {
                 icon: _iconForAction(event.actionType),
                 color: _actionColor(event.actionType),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      _labelForAction(event.actionType),
+                      actionTypeLabel(event.actionType),
                       style: const TextStyle(
                         color: AppColors.ink,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w900,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      DateFormat('dd/MM/yyyy • HH:mm').format(event.createdAt),
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(height: 8),
-                    _MetaLine(
-                      icon: Icons.calendar_today_rounded,
-                      label: DateFormat('dd/MM/yyyy - HH:mm').format(event.createdAt),
+                    _StatusChip(
+                      label: _statusText(event.onChainStatus),
+                      color: statusColor,
+                      icon: _statusIcon(event.onChainStatus),
                     ),
                   ],
                 ),
               ),
-              _StatusChip(
-                label: _statusText(event.onChainStatus),
-                color: statusColor,
-              ),
             ],
           ),
           if (event.note.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             const _SectionTitle('Ghi chú nhật ký'),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Text(
               event.note,
               style: const TextStyle(
                 color: AppColors.ink,
-                fontSize: 15,
-                height: 1.45,
+                fontSize: 14.5,
+                height: 1.5,
               ),
             ),
           ],
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
           const _SectionTitle('Thông tin thực hiện'),
-          const SizedBox(height: 10),
-          _InfoRow(icon: Icons.person_outline_rounded, label: 'Người thực hiện', value: event.actor ?? 'Chưa cập nhật'),
           const SizedBox(height: 8),
-          _InfoRow(icon: Icons.category_outlined, label: 'Loại công đoạn', value: event.actionType),
-          const SizedBox(height: 8),
-          _InfoRow(icon: Icons.verified_outlined, label: 'Trạng thái blockchain', value: _statusText(event.onChainStatus)),
-          if (event.transactionHash != null && event.transactionHash!.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _InfoRow(icon: Icons.receipt_long_outlined, label: 'TxHash', value: event.transactionHash!),
-          ],
-          if (event.dataHash != null && event.dataHash!.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            _InfoRow(icon: Icons.fingerprint_rounded, label: 'DataHash', value: event.dataHash!),
-          ],
-          if (event.blockNumber != null) ...[
-            const SizedBox(height: 8),
-            _InfoRow(icon: Icons.view_in_ar_outlined, label: 'Block', value: '#${event.blockNumber}'),
+          _InfoRow(
+            icon: Icons.person_outline_rounded,
+            label: 'Người thực hiện',
+            value: event.actor ?? 'Chưa cập nhật',
+          ),
+          const SizedBox(height: 6),
+          _InfoRow(
+            icon: Icons.category_outlined,
+            label: 'Công đoạn',
+            value: actionTypeLabel(event.actionType),
+          ),
+          const SizedBox(height: 6),
+          _InfoRow(
+            icon: Icons.verified_outlined,
+            label: 'Blockchain',
+            value: event.blockNumber != null
+                ? '${_statusText(event.onChainStatus)} • Block #${event.blockNumber}'
+                : _statusText(event.onChainStatus),
+          ),
+          if (canRetry) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: retrying ? null : onRetry,
+              icon: retrying
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 18),
+              label: Text(
+                retrying ? 'Đang gửi lại...' : 'Ghi lại lên blockchain',
+              ),
+            ),
           ],
           if (details.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             const _SectionTitle('Chi tiết công đoạn'),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (final detail in details)
-                  SizedBox(
-                    width: 150,
-                    child: _DetailBox(
-                      label: detail.$1,
-                      value: detail.$2,
-                    ),
-                  ),
-              ],
+            const SizedBox(height: 8),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final itemWidth = (constraints.maxWidth - 10) / 2;
+                return Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    for (final detail in details)
+                      SizedBox(
+                        width: itemWidth,
+                        child: _DetailBox(
+                          label: detail.$1,
+                          value: detail.$2,
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ],
           if (event.imageUrls.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             _ImageEvidenceSection(images: event.imageUrls),
           ],
           if (event.videoUrls.isNotEmpty) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             _VideoEvidenceSection(videos: event.videoUrls),
           ],
+          if (hasChainTrace) ...[
+            const SizedBox(height: 12),
+            Theme(
+              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+              child: ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: const EdgeInsets.only(top: 6),
+                title: const Text(
+                  'Dấu vết kỹ thuật blockchain',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.muted,
+                  ),
+                ),
+                children: [
+                  if (event.transactionHash != null &&
+                      event.transactionHash!.isNotEmpty)
+                    _CopyableHashRow(
+                      label: 'TxHash',
+                      value: event.transactionHash!,
+                      onCopy: () =>
+                          _copy(context, 'TxHash', event.transactionHash!),
+                    ),
+                  if (event.dataHash != null && event.dataHash!.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    _CopyableHashRow(
+                      label: 'DataHash',
+                      value: event.dataHash!,
+                      onCopy: () =>
+                          _copy(context, 'DataHash', event.dataHash!),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _CopyableHashRow extends StatelessWidget {
+  const _CopyableHashRow({
+    required this.label,
+    required this.value,
+    required this.onCopy,
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  label,
+                  style: const TextStyle(
+                    color: AppColors.muted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                SelectableText(
+                  value,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: AppColors.ink,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Sao chép $label',
+            onPressed: onCopy,
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            color: AppColors.muted,
+          ),
         ],
       ),
     );
@@ -789,8 +1371,8 @@ class _SectionTitle extends StatelessWidget {
       text,
       style: const TextStyle(
         color: AppColors.ink,
-        fontSize: 15,
-        fontWeight: FontWeight.w900,
+        fontSize: 14.5,
+        fontWeight: FontWeight.w800,
       ),
     );
   }
@@ -812,16 +1394,16 @@ class _InfoRow extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, color: AppColors.pine, size: 18),
+        Icon(icon, color: AppColors.pine, size: 17),
         const SizedBox(width: 8),
         SizedBox(
-          width: 106,
+          width: 108,
           child: Text(
             label,
             style: const TextStyle(
               color: AppColors.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ),
@@ -830,7 +1412,7 @@ class _InfoRow extends StatelessWidget {
             value,
             style: const TextStyle(
               color: AppColors.ink,
-              fontSize: 13,
+              fontSize: 13.5,
               height: 1.35,
               fontWeight: FontWeight.w600,
             ),
@@ -852,20 +1434,20 @@ class _ImageEvidenceSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const _SectionTitle('Ảnh minh chứng'),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         SizedBox(
-          height: 106,
+          height: 98,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: images.length,
-            separatorBuilder: (context, index) => const SizedBox(width: 10),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
               final imageUrl = images[index];
 
               return Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => showDialog<void>(
                     context: context,
                     barrierDismissible: true,
@@ -873,19 +1455,31 @@ class _ImageEvidenceSection extends StatelessWidget {
                     builder: (_) => _ImagePreviewDialog(imageUrl: imageUrl),
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.network(
-                      imageUrl,
-                      width: 128,
-                      height: 106,
-                      fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        width: 128,
-                        height: 106,
-                        color: AppColors.moss,
-                        child: const Icon(Icons.broken_image_outlined),
+                    borderRadius: BorderRadius.circular(12),
+                      child: Image.network(
+                        imageUrl,
+                        width: 120,
+                        height: 98,
+                        fit: BoxFit.cover,
+                        cacheWidth: 320,
+                        loadingBuilder: (_, child, progress) => progress == null
+                            ? child
+                            : Container(
+                                width: 120,
+                                height: 98,
+                                color: AppColors.moss,
+                                child: const Icon(
+                                  Icons.image_outlined,
+                                  color: AppColors.pine,
+                                ),
+                              ),
+                        errorBuilder: (_, _, _) => Container(
+                          width: 120,
+                          height: 98,
+                          color: AppColors.surfaceSubtle,
+                          child: const Icon(Icons.broken_image_outlined),
+                        ),
                       ),
-                    ),
                   ),
                 ),
               );
@@ -908,21 +1502,22 @@ class _VideoEvidenceSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const _SectionTitle('Video minh chứng'),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         SizedBox(
-          height: 64,
+          height: 60,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             itemCount: videos.length,
-            separatorBuilder: (context, index) => const SizedBox(width: 10),
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, index) {
               final videoUrl = videos[index];
               final name = _mediaName(videoUrl);
 
               return Material(
-                color: Colors.transparent,
+                color: AppColors.moss,
+                borderRadius: BorderRadius.circular(12),
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => showDialog<void>(
                     context: context,
                     barrierDismissible: true,
@@ -930,20 +1525,22 @@ class _VideoEvidenceSection extends StatelessWidget {
                     builder: (_) => _VideoPlayerDialog(videoUrl: videoUrl),
                   ),
                   child: Container(
-                    width: 210,
-                    padding: const EdgeInsets.all(12),
+                    width: 204,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
                     decoration: BoxDecoration(
-                      color: AppColors.pine.withValues(alpha: 0.09),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                       border: Border.all(
-                        color: AppColors.pine.withValues(alpha: 0.16),
+                        color: AppColors.pine.withValues(alpha: 0.2),
                       ),
                     ),
                     child: Row(
                       children: [
                         Container(
-                          width: 38,
-                          height: 38,
+                          width: 34,
+                          height: 34,
                           decoration: const BoxDecoration(
                             color: AppColors.pine,
                             shape: BoxShape.circle,
@@ -951,6 +1548,7 @@ class _VideoEvidenceSection extends StatelessWidget {
                           child: const Icon(
                             Icons.play_arrow_rounded,
                             color: Colors.white,
+                            size: 20,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -962,7 +1560,7 @@ class _VideoEvidenceSection extends StatelessWidget {
                             style: const TextStyle(
                               color: AppColors.ink,
                               fontSize: 12,
-                              fontWeight: FontWeight.w800,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ),
@@ -986,12 +1584,14 @@ class _ImagePreviewDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final maxImageHeight = (MediaQuery.sizeOf(context).height * 0.65)
+        .clamp(180.0, 560.0);
     return Dialog(
       insetPadding: const EdgeInsets.all(16),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1007,24 +1607,34 @@ class _ImagePreviewDialog extends StatelessWidget {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Đóng',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_rounded),
                   ),
                 ],
               ),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: InteractiveViewer(
-                  minScale: 0.8,
-                  maxScale: 4,
-                  child: Image.network(
-                    imageUrl,
-                    fit: BoxFit.contain,
-                    errorBuilder: (context, error, stackTrace) => Container(
-                      height: 220,
-                      alignment: Alignment.center,
-                      color: AppColors.moss,
-                      child: const Icon(Icons.broken_image_outlined),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxImageHeight),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: InteractiveViewer(
+                    minScale: 0.8,
+                    maxScale: 4,
+                    child: Image.network(
+                      imageUrl,
+                      fit: BoxFit.contain,
+                      loadingBuilder: (_, child, progress) => progress == null
+                          ? child
+                          : const SizedBox(
+                              height: 220,
+                              child: Center(child: CircularProgressIndicator()),
+                            ),
+                      errorBuilder: (_, _, _) => Container(
+                        height: 220,
+                        alignment: Alignment.center,
+                        color: AppColors.surfaceSubtle,
+                        child: const Icon(Icons.broken_image_outlined),
+                      ),
                     ),
                   ),
                 ),
@@ -1057,23 +1667,30 @@ class _VideoPlayerDialogState extends State<_VideoPlayerDialog> {
   }
 
   Future<void> _initializePlayer() async {
-    final controller = VideoPlayerController.networkUrl(
-      Uri.parse(widget.videoUrl),
-    );
+    final uri = Uri.tryParse(widget.videoUrl);
+    if (uri == null || !uri.hasScheme) {
+      if (mounted) setState(() => _error = 'Đường dẫn video không hợp lệ.');
+      return;
+    }
+    final controller = VideoPlayerController.networkUrl(uri);
 
     try {
       await controller.initialize();
       await controller.setLooping(true);
       if (!mounted) {
-        controller.dispose();
+        await controller.dispose();
         return;
       }
       setState(() => _controller = controller);
       await controller.play();
     } catch (_) {
+      if (_controller == controller) {
+        _controller = null;
+      }
       await controller.dispose();
       if (!mounted) return;
       setState(() {
+        _controller = null;
         _error = 'Không thể phát video này.';
       });
     }
@@ -1106,7 +1723,7 @@ class _VideoPlayerDialogState extends State<_VideoPlayerDialog> {
       insetPadding: const EdgeInsets.all(16),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(14),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1123,6 +1740,7 @@ class _VideoPlayerDialogState extends State<_VideoPlayerDialog> {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Đóng',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_rounded),
                   ),
@@ -1146,13 +1764,13 @@ class _VideoPlayerDialogState extends State<_VideoPlayerDialog> {
                   controller: _controller!,
                   onSeek: _seekRelative,
                   onTogglePlay: () async {
-                    final controller = _controller!;
+                    final controller = _controller;
+                    if (controller == null) return;
                     if (controller.value.isPlaying) {
                       await controller.pause();
                     } else {
                       await controller.play();
                     }
-                    if (mounted) setState(() {});
                   },
                 ),
             ],
@@ -1176,111 +1794,67 @@ class _VideoPlayerContent extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: AspectRatio(
-            aspectRatio: controller.value.aspectRatio == 0
-                ? 16 / 9
-                : controller.value.aspectRatio,
-            child: VideoPlayer(controller),
-          ),
-        ),
-        const SizedBox(height: 8),
-        VideoProgressIndicator(
-          controller,
-          allowScrubbing: true,
-          colors: VideoProgressColors(
-            playedColor: AppColors.pine,
-            backgroundColor: Colors.black.withValues(alpha: 0.25),
-            bufferedColor: AppColors.leaf.withValues(alpha: 0.5),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
+    final maxVideoHeight = (MediaQuery.sizeOf(context).height * 0.5)
+        .clamp(160.0, 420.0);
+    return ValueListenableBuilder<VideoPlayerValue>(
+      valueListenable: controller,
+      builder: (context, value, _) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            _VideoActionChip(
-              icon: Icons.close_rounded,
-              label: 'Đóng',
-              onTap: () => Navigator.of(context).pop(),
-            ),
-            _VideoActionChip(
-              icon: Icons.replay_10_rounded,
-              label: '-10s',
-              onTap: () => onSeek(const Duration(seconds: -10)),
-              filled: true,
-            ),
-            _VideoActionChip(
-              icon: controller.value.isPlaying
-                  ? Icons.pause_rounded
-                  : Icons.play_arrow_rounded,
-              label: controller.value.isPlaying ? 'Tạm dừng' : 'Phát',
-              onTap: onTogglePlay,
-              filled: true,
-            ),
-            _VideoActionChip(
-              icon: Icons.forward_10_rounded,
-              label: '+10s',
-              onTap: () => onSeek(const Duration(seconds: 10)),
-              filled: true,
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _VideoActionChip extends StatelessWidget {
-  const _VideoActionChip({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.filled = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool filled;
-
-  @override
-  Widget build(BuildContext context) {
-    final foreground = filled ? Colors.white : AppColors.ink;
-    final background = filled
-        ? AppColors.forest.withValues(alpha: 0.92)
-        : Colors.white.withValues(alpha: 0.62);
-
-    return Material(
-      color: background,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 18, color: foreground),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: foreground,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13,
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxVideoHeight),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: AspectRatio(
+                  aspectRatio: value.aspectRatio == 0
+                      ? 16 / 9
+                      : value.aspectRatio,
+                  child: VideoPlayer(controller),
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
+            ),
+            const SizedBox(height: 8),
+            VideoProgressIndicator(
+              controller,
+              allowScrubbing: true,
+              colors: VideoProgressColors(
+                playedColor: AppColors.pine,
+                backgroundColor: Colors.black.withValues(alpha: 0.2),
+                bufferedColor: AppColors.leaf.withValues(alpha: 0.5),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () => onSeek(const Duration(seconds: -10)),
+                  icon: const Icon(Icons.replay_10_rounded, size: 18),
+                  label: const Text('-10s'),
+                ),
+                FilledButton.icon(
+                  onPressed: onTogglePlay,
+                  icon: Icon(
+                    value.isPlaying
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 18,
+                  ),
+                  label: Text(value.isPlaying ? 'Tạm dừng' : 'Phát'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => onSeek(const Duration(seconds: 10)),
+                  icon: const Icon(Icons.forward_10_rounded, size: 18),
+                  label: const Text('+10s'),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1301,53 +1875,99 @@ class _OverviewPanel extends StatelessWidget {
       children: [
         Row(
           children: [
-            Expanded(child: _MetricCard(value: '${events.length}', label: 'Sự kiện')),
-            const SizedBox(width: 10),
-            Expanded(child: _MetricCard(value: '$confirmed', label: 'Xác thực')),
-            const SizedBox(width: 10),
+            Expanded(
+              child: _MetricCard(value: '${events.length}', label: 'Sự kiện'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _MetricCard(value: '$confirmed', label: 'Xác thực'),
+            ),
+            const SizedBox(width: 8),
             Expanded(
               child: _MetricCard(
-                value: batch.currentQuantity.toStringAsFixed(0),
+                value: formatQuantity(batch.currentQuantity),
                 label: batch.unit,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         _SoftCard(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const _SectionTitle('Thông tin lô'),
-              const SizedBox(height: 12),
-              _InfoRow(icon: Icons.qr_code_2_rounded, label: 'Mã lô', value: batchCode),
+              const SizedBox(height: 10),
+              _InfoRow(
+                icon: Icons.qr_code_2_rounded,
+                label: 'Mã lô',
+                value: batchCode,
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.inventory_2_outlined, label: 'Sản phẩm', value: batch.productName.isEmpty ? 'Chưa cập nhật' : batch.productName),
+              _InfoRow(
+                icon: Icons.inventory_2_outlined,
+                label: 'Sản phẩm',
+                value: batch.productName.isEmpty
+                    ? 'Chưa cập nhật'
+                    : batch.productName,
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.category_outlined, label: 'Danh mục', value: batch.productType.isEmpty ? 'Chưa cập nhật' : batch.productType),
+              _InfoRow(
+                icon: Icons.category_outlined,
+                label: 'Danh mục',
+                value: batch.productType.isEmpty
+                    ? 'Chưa cập nhật'
+                    : batch.productType,
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.eco_outlined, label: 'Loại', value: _productKindLabel(batch.productKind)),
+              _InfoRow(
+                icon: Icons.eco_outlined,
+                label: 'Loại',
+                value: _productKindLabel(batch.productKind),
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.place_outlined, label: 'Xuất xứ', value: batch.origin.isEmpty ? 'Chưa cập nhật' : batch.origin),
+              _InfoRow(
+                icon: Icons.place_outlined,
+                label: 'Xuất xứ',
+                value: batch.origin.isEmpty ? 'Chưa cập nhật' : batch.origin,
+              ),
               if (batch.cultivationTime.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                _InfoRow(icon: Icons.calendar_month_outlined, label: 'Mùa vụ', value: batch.cultivationTime),
+                _InfoRow(
+                  icon: Icons.calendar_month_outlined,
+                  label: 'Mùa vụ',
+                  value: batch.cultivationTime,
+                ),
               ],
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.scale_outlined, label: 'Ban đầu', value: '${_formatQuantity(batch.initialQuantity)} ${batch.unit}'),
+              _InfoRow(
+                icon: Icons.scale_outlined,
+                label: 'Ban đầu',
+                value: '${formatQuantity(batch.initialQuantity)} ${batch.unit}',
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.warehouse_outlined, label: 'Tồn hiện tại', value: '${_formatQuantity(batch.currentQuantity)} ${batch.unit}'),
+              _InfoRow(
+                icon: Icons.warehouse_outlined,
+                label: 'Tồn hiện tại',
+                value: '${formatQuantity(batch.currentQuantity)} ${batch.unit}',
+              ),
               const SizedBox(height: 8),
-              _InfoRow(icon: Icons.flag_outlined, label: 'Trạng thái', value: _productStatusLabel(batch.status)),
-              const SizedBox(height: 14),
+              _InfoRow(
+                icon: Icons.flag_outlined,
+                label: 'Trạng thái',
+                value: productStatusLabel(batch.status),
+              ),
+              const SizedBox(height: 12),
+              const Divider(height: 1),
+              const SizedBox(height: 12),
               const _SectionTitle('Mô tả'),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
                 batch.description.isEmpty
                     ? 'Thông tin truy xuất được tổng hợp theo từng công đoạn của lô nông sản.'
                     : batch.description,
-                style: const TextStyle(color: AppColors.ink, height: 1.45),
+                style: const TextStyle(color: AppColors.ink, height: 1.48),
               ),
             ],
           ),
@@ -1364,89 +1984,442 @@ class _EvidencePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final images = events.expand((event) => event.imageUrls).take(6).toList();
+    final images = events.expand((event) => event.imageUrls).toList();
+    final videos = events.expand((event) => event.videoUrls).toList();
+
+    if (images.isEmpty && videos.isEmpty) {
+      return const _SoftCard(
+        padding: EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Icon(Icons.photo_library_outlined, color: AppColors.muted),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text('Chưa có ảnh hoặc video minh chứng cho lô này.'),
+            ),
+          ],
+        ),
+      );
+    }
 
     return _SoftCard(
       padding: const EdgeInsets.all(16),
-      child: images.isEmpty
-          ? const Text('Chưa có ảnh minh chứng cho lô này.')
-          : Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (final image in images)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Image.network(
-                      image,
-                      width: 96,
-                      height: 96,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-              ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (images.isNotEmpty) ...[
+            _SectionTitle('Ảnh minh chứng (${images.length})'),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const spacing = 8.0;
+                const columns = 3;
+                final tileSize =
+                    ((constraints.maxWidth - spacing * (columns - 1)) / columns)
+                        .clamp(76.0, 140.0);
+                final decodePx =
+                    (tileSize * MediaQuery.devicePixelRatioOf(context))
+                        .round()
+                        .clamp(160, 360);
+                return Wrap(
+                  spacing: spacing,
+                  runSpacing: spacing,
+                  children: [
+                    for (final image in images)
+                      Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => showDialog<void>(
+                            context: context,
+                            barrierDismissible: true,
+                            useSafeArea: true,
+                            builder: (_) =>
+                                _ImagePreviewDialog(imageUrl: image),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.network(
+                              image,
+                              width: tileSize,
+                              height: tileSize,
+                              fit: BoxFit.cover,
+                              cacheWidth: decodePx,
+                              loadingBuilder: (_, child, progress) =>
+                                  progress == null
+                                  ? child
+                                  : Container(
+                                      width: tileSize,
+                                      height: tileSize,
+                                      color: AppColors.moss,
+                                      alignment: Alignment.center,
+                                      child: const Icon(
+                                        Icons.image_outlined,
+                                        color: AppColors.pine,
+                                      ),
+                                    ),
+                              errorBuilder: (_, _, _) => Container(
+                                width: tileSize,
+                                height: tileSize,
+                                color: AppColors.surfaceSubtle,
+                                alignment: Alignment.center,
+                                child: const Icon(Icons.broken_image_outlined),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
+          ],
+          if (images.isNotEmpty && videos.isNotEmpty)
+            const SizedBox(height: 16),
+          if (videos.isNotEmpty) _VideoEvidenceSection(videos: videos),
+        ],
+      ),
     );
   }
 }
 
-class _LookupEmptyState extends StatelessWidget {
+class _LookupEmptyState extends ConsumerStatefulWidget {
   const _LookupEmptyState({required this.controller, required this.onSubmit});
 
   final TextEditingController controller;
-  final VoidCallback onSubmit;
+  final void Function([String? resolvedIdentifier]) onSubmit;
+
+  @override
+  ConsumerState<_LookupEmptyState> createState() => _LookupEmptyStateState();
+}
+
+class _LookupEmptyStateState extends ConsumerState<_LookupEmptyState> {
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _query = widget.controller.text;
+    widget.controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (_query != widget.controller.text) {
+      setState(() => _query = widget.controller.text);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-      children: [
-        _SoftCard(
-          padding: const EdgeInsets.all(18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Tra cứu lô nông sản',
-                style: TextStyle(
-                  color: AppColors.ink,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w900,
+    final publicProductsAsync = ref.watch(publicProductListProvider);
+    final normalizedQuery = _query.trim().toLowerCase();
+
+    void handleSubmit() {
+      final raw = _query.trim();
+      if (raw.isEmpty) return;
+      final loaded = publicProductsAsync.valueOrNull;
+      if (loaded != null) {
+        final exactCode = loaded.where((p) {
+          final code = (p.batchCode ?? '').trim().toLowerCase();
+          return code == normalizedQuery || p.batchId.toLowerCase() == normalizedQuery;
+        });
+        if (exactCode.isNotEmpty) {
+          final match = exactCode.first;
+          widget.onSubmit(
+            (match.batchCode?.isNotEmpty == true)
+                ? match.batchCode!
+                : match.batchId,
+          );
+          return;
+        }
+        final matching = loaded.where((product) {
+          final haystack = [
+            product.name,
+            product.batchCode ?? '',
+            product.batchId,
+            product.category,
+            product.origin,
+          ].join(' ').toLowerCase();
+          return haystack.contains(normalizedQuery);
+        }).toList();
+        if (matching.length == 1) {
+          final match = matching.first;
+          widget.onSubmit(
+            (match.batchCode?.isNotEmpty == true)
+                ? match.batchCode!
+                : match.batchId,
+          );
+          return;
+        }
+      }
+      widget.onSubmit(raw);
+    }
+
+    return RefreshIndicator(
+      onRefresh: () async {
+        ref.invalidate(publicProductListProvider);
+        try {
+          await ref.read(publicProductListProvider.future);
+        } catch (_) {}
+      },
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
+          _SoftCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Tra cứu lô nông sản',
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: controller,
-                onSubmitted: (_) => onSubmit(),
-                decoration: const InputDecoration(
-                  labelText: 'Nhập mã lô',
-                  prefixIcon: Icon(Icons.search_rounded),
+                const SizedBox(height: 4),
+                Text(
+                  'Nhập mã lô, tên nông sản hoặc quét mã QR trên bao bì để xem toàn bộ hành trình sản phẩm.',
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: onSubmit,
-                      icon: const Icon(Icons.timeline_rounded),
-                      label: const Text('Xem truy xuất'),
-                    ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: widget.controller,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => handleSubmit(),
+                  decoration: InputDecoration(
+                    labelText: 'Mã lô hoặc tên nông sản',
+                    hintText: 'VD: DL-CUCHI-2610-05 hoặc Dưa lưới',
+                    prefixIcon: const Icon(Icons.search_rounded),
+                    suffixIcon: normalizedQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Xóa từ khóa',
+                            onPressed: () {
+                              widget.controller.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                          ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: () => Navigator.pushNamed(context, AppRouter.scanner),
-                      icon: const Icon(Icons.qr_code_scanner_rounded),
-                      label: const Text('Quét QR'),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: normalizedQuery.isEmpty
+                            ? null
+                            : handleSubmit,
+                        icon: const Icon(Icons.search_rounded, size: 19),
+                        label: const Text('Tra mã lô'),
+                      ),
                     ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () =>
+                            Navigator.pushNamed(context, AppRouter.scanner),
+                        icon: const Icon(
+                          Icons.qr_code_scanner_rounded,
+                          size: 19,
+                        ),
+                        label: const Text('Quét QR'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            normalizedQuery.isEmpty
+                ? 'Nông sản minh bạch mới cập nhật'
+                : 'Kết quả gợi ý phù hợp',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 10),
+          publicProductsAsync.when(
+            loading: () => const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+            error: (_, _) => _SoftCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Không tải được danh sách gợi ý. Bạn vẫn có thể quét QR hoặc nhập mã lô trực tiếp.',
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed: () => ref.invalidate(publicProductListProvider),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Thử lại'),
                   ),
                 ],
               ),
+            ),
+            data: (products) {
+              final filtered = normalizedQuery.isEmpty
+                  ? products
+                  : products.where((product) {
+                      final haystack = [
+                        product.name,
+                        product.batchCode ?? '',
+                        product.batchId,
+                        product.category,
+                        product.origin,
+                      ].join(' ').toLowerCase();
+                      return haystack.contains(normalizedQuery);
+                    }).toList();
+              if (filtered.isEmpty) {
+                return _SoftCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        normalizedQuery.isEmpty
+                            ? 'Chưa có lô nông sản công khai nào.'
+                            : 'Không có sản phẩm gợi ý khớp "${_query.trim()}". Nếu đây là mã lô cụ thể, hãy nhấn "Tra mã lô".',
+                      ),
+                      if (normalizedQuery.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () {
+                            widget.controller.clear();
+                            setState(() => _query = '');
+                          },
+                          child: const Text('Xóa từ khóa'),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              }
+              return Column(
+                children: filtered
+                    .map(
+                      (product) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _PublicProductTile(product: product),
+                      ),
+                    )
+                    .toList(),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PublicProductTile extends StatelessWidget {
+  const _PublicProductTile({required this.product});
+
+  final Product product;
+
+  @override
+  Widget build(BuildContext context) {
+    final code = (product.batchCode != null && product.batchCode!.isNotEmpty)
+        ? product.batchCode!
+        : product.batchId;
+    final img = product.images.isNotEmpty ? product.images.first : '';
+
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () => Navigator.pushNamed(
+          context,
+          '${AppRouter.trace}?productId=${Uri.encodeQueryComponent(code)}',
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 60,
+                  height: 60,
+                  child: img.isEmpty
+                      ? const ColoredBox(
+                          color: AppColors.moss,
+                          child: Icon(Icons.eco_rounded, color: AppColors.pine),
+                        )
+                      : ColoredBox(
+                          color: AppColors.moss,
+                          child: Image.network(
+                            img,
+                            fit: BoxFit.cover,
+                            cacheWidth: 180,
+                            loadingBuilder: (context, child, progress) {
+                              if (progress == null) return child;
+                              return const Center(
+                                child: Icon(
+                                  Icons.eco_outlined,
+                                  color: AppColors.pine,
+                                  size: 22,
+                                ),
+                              );
+                            },
+                            errorBuilder: (_, _, _) => const ColoredBox(
+                              color: AppColors.moss,
+                              child: Icon(
+                                Icons.eco_rounded,
+                                color: AppColors.pine,
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      product.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '$code • ${product.origin}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.muted,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right_rounded, color: AppColors.muted),
             ],
           ),
         ),
-      ],
+      ),
     );
   }
 }
@@ -1466,11 +2439,19 @@ class _DashboardErrorState extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.error_outline_rounded, color: AppColors.danger),
+              const Icon(
+                Icons.error_outline_rounded,
+                color: AppColors.danger,
+                size: 36,
+              ),
               const SizedBox(height: 12),
               Text(message, textAlign: TextAlign.center),
               const SizedBox(height: 14),
-              FilledButton(onPressed: onRetry, child: const Text('Thử lại')),
+              FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Thử lại'),
+              ),
             ],
           ),
         ),
@@ -1483,8 +2464,8 @@ class _SoftCard extends StatelessWidget {
   const _SoftCard({
     required this.child,
     this.padding = const EdgeInsets.all(16),
-    this.color = Colors.white,
-    this.borderColor = const Color(0xFFE6ECE2),
+    this.color = AppColors.surface,
+    this.borderColor = AppColors.border,
   });
 
   final Widget child;
@@ -1494,21 +2475,26 @@ class _SoftCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(16);
     return Container(
-      padding: padding,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(22),
+        color: color,
+        borderRadius: radius,
         border: Border.all(color: borderColor),
-        boxShadow: [
+        boxShadow: const [
           BoxShadow(
-            color: AppColors.forest.withValues(alpha: 0.08),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
+            color: Color(0x0A123222),
+            blurRadius: 10,
+            offset: Offset(0, 3),
           ),
         ],
       ),
-      child: child,
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: radius,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(padding: padding, child: child),
+      ),
     );
   }
 }
@@ -1522,43 +2508,51 @@ class _LargeIconBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 58,
-      height: 58,
+      width: 48,
+      height: 48,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
+        borderRadius: BorderRadius.circular(13),
       ),
-      child: Icon(icon, color: color, size: 30),
+      child: Icon(icon, color: color, size: 25),
     );
   }
 }
 
 class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.label, this.color = AppColors.pine});
+  const _StatusChip({
+    required this.label,
+    this.color = AppColors.pine,
+    this.icon = Icons.check_circle_outline_rounded,
+  });
 
   final String label;
   final Color color;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.22)),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.check_circle_outline_rounded, color: color, size: 18),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 13,
-              fontWeight: FontWeight.w900,
+          Icon(icon, color: color, size: 15),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -1577,8 +2571,8 @@ class _MetaLine extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, size: 18, color: AppColors.muted),
-        const SizedBox(width: 8),
+        Icon(icon, size: 15, color: AppColors.muted),
+        const SizedBox(width: 5),
         Expanded(
           child: Text(
             label,
@@ -1586,7 +2580,7 @@ class _MetaLine extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: AppColors.muted,
-              fontSize: 14,
+              fontSize: 12.5,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1605,11 +2599,11 @@ class _DetailBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(11),
       decoration: BoxDecoration(
-        color: const Color(0xFFFCFCFA),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFFE8E8E3)),
+        color: AppColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1620,16 +2614,20 @@ class _DetailBox extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: AppColors.muted,
-              fontWeight: FontWeight.w800,
-              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              fontSize: 11.5,
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 3),
           Text(
             value,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: AppColors.ink),
+            style: const TextStyle(
+              color: AppColors.ink,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ],
       ),
@@ -1646,22 +2644,33 @@ class _MetricCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return _SoftCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: const TextStyle(
+                color: AppColors.pine,
+                fontSize: 20,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
           Text(
-            value,
+            label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              color: AppColors.pine,
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
+              color: AppColors.muted,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(height: 4),
-          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
         ],
       ),
     );
@@ -1674,34 +2683,56 @@ Color _statusColor(String status) {
       return AppColors.pine;
     case 'failed':
       return AppColors.danger;
+    case 'skipped':
+      return AppColors.muted;
     default:
-      return const Color(0xFFC9871B);
+      return AppColors.warning;
   }
 }
 
 String _statusText(String status) {
   switch (status) {
     case 'confirmed':
-      return 'Thành công';
+      return 'Đã xác nhận';
     case 'failed':
       return 'Thất bại';
     case 'pending':
       return 'Đang chờ';
+    case 'skipped':
+      return 'Lưu nội bộ';
     default:
       return status;
+  }
+}
+
+IconData _statusIcon(String status) {
+  switch (status) {
+    case 'confirmed':
+      return Icons.verified_rounded;
+    case 'failed':
+      return Icons.error_outline_rounded;
+    case 'skipped':
+      return Icons.inventory_2_outlined;
+    default:
+      return Icons.schedule_rounded;
   }
 }
 
 Color _actionColor(String actionType) {
   switch (actionType) {
     case 'HARVESTING':
-      return const Color(0xFFC2673A);
+      return const Color(0xFF6D28D9);
     case 'PACKAGING':
-      return const Color(0xFF2F8F4D);
+      return const Color(0xFFBE185D);
     case 'SHIPPING':
-      return const Color(0xFF366DCE);
-    case 'STATUS_UPDATE':
-      return AppColors.pine;
+      return const Color(0xFF0F766E);
+    case 'PESTICIDE':
+    case 'PEST_CONTROL':
+      return const Color(0xFFC2410C);
+    case 'PROCESSING':
+      return const Color(0xFF1D4ED8);
+    case 'QUALITY_CHECK':
+      return const Color(0xFF0284C7);
     default:
       return AppColors.pine;
   }
@@ -1710,46 +2741,28 @@ Color _actionColor(String actionType) {
 IconData _iconForAction(String actionType) {
   switch (actionType) {
     case 'SEEDING':
-      return Icons.grass_rounded;
+      return Icons.spa_rounded;
     case 'FERTILIZING':
-      return Icons.local_florist_rounded;
+      return Icons.science_outlined;
     case 'WATERING':
-      return Icons.water_drop_rounded;
+      return Icons.water_drop_outlined;
     case 'PEST_CONTROL':
-      return Icons.bug_report_rounded;
+    case 'PESTICIDE':
+      return Icons.shield_outlined;
     case 'HARVESTING':
       return Icons.agriculture_rounded;
+    case 'PROCESSING':
+      return Icons.precision_manufacturing_outlined;
     case 'PACKAGING':
-      return Icons.inventory_2_rounded;
+      return Icons.inventory_2_outlined;
     case 'SHIPPING':
-      return Icons.local_shipping_rounded;
+      return Icons.local_shipping_outlined;
+    case 'QUALITY_CHECK':
+      return Icons.fact_check_outlined;
     case 'STATUS_UPDATE':
       return Icons.sync_alt_rounded;
     default:
       return Icons.timeline_rounded;
-  }
-}
-
-String _labelForAction(String actionType) {
-  switch (actionType) {
-    case 'SEEDING':
-      return 'Canh tác';
-    case 'FERTILIZING':
-      return 'Ra hoa';
-    case 'WATERING':
-      return 'Tưới nước';
-    case 'PEST_CONTROL':
-      return 'Chăm sóc';
-    case 'HARVESTING':
-      return 'Thu hoạch';
-    case 'PACKAGING':
-      return 'Đóng gói';
-    case 'SHIPPING':
-      return 'Vận chuyển';
-    case 'STATUS_UPDATE':
-      return 'Chuyển trạng thái';
-    default:
-      return actionType.isEmpty ? 'Nhật ký' : actionType;
   }
 }
 
@@ -1762,133 +2775,6 @@ String _productKindLabel(String value) {
     default:
       return value.isEmpty ? 'Chưa cập nhật' : value;
   }
-}
-
-String _productStatusLabel(String value) {
-  switch (value) {
-    case 'draft':
-      return 'Bản nháp';
-    case 'active':
-      return 'Đang theo dõi';
-    case 'completed':
-      return 'Đã hoàn tất';
-    case 'recalled':
-      return 'Đã thu hồi';
-    default:
-      return value.isEmpty ? 'Chưa cập nhật' : value;
-  }
-}
-
-String _formatQuantity(double value) {
-  if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-  return value.toStringAsFixed(2);
-}
-
-List<(String, String)> _readableDetails(Map<String, dynamic> details) {
-  final items = <(String, String)>[];
-  final operation = details['operation']?.toString();
-  if (operation != null && operation.isNotEmpty) {
-    items.add(('Thao tác', _operationLabel(operation)));
-  }
-
-  void add(String key, dynamic value) {
-    if (value == null) return;
-    if (value is Map) {
-      for (final entry in value.entries) {
-        add('${key}_${entry.key}', entry.value);
-      }
-      return;
-    }
-    if (value is List) {
-      if (value.isEmpty) return;
-      items.add((_detailLabel(key), value.map(_detailValue).join(', ')));
-      return;
-    }
-    if (key == 'operation') return;
-    items.add((_detailLabel(key), _detailValue(value)));
-  }
-
-  for (final entry in details.entries) {
-    add(entry.key, entry.value);
-  }
-
-  return items;
-}
-
-String _operationLabel(String value) {
-  switch (value) {
-    case 'SPLIT_OUT':
-      return 'Tách khỏi lô gốc';
-    case 'SPLIT_IN':
-      return 'Lô được tách ra';
-    case 'MERGE_OUT':
-      return 'Gộp sang lô khác';
-    case 'MERGE_IN':
-      return 'Nhận gộp từ lô khác';
-    case 'SPLIT':
-      return 'Tách lô';
-    case 'MERGE':
-      return 'Gộp lô';
-    default:
-      return value;
-  }
-}
-
-String _detailLabel(String key) {
-  switch (key) {
-    case 'quantity':
-      return 'Số lượng';
-    case 'unit':
-      return 'Đơn vị';
-    case 'balance_before':
-      return 'Tồn trước';
-    case 'balance_after':
-      return 'Tồn sau';
-    case 'source_product':
-      return 'Lô nguồn';
-    case 'target_product':
-      return 'Lô nhận';
-    case 'children':
-      return 'Lô con';
-    case 'sources':
-      return 'Lô nguồn';
-    case 'loss_loss_quantity':
-    case 'loss_quantity':
-      return 'Hao hụt';
-    case 'loss_loss_rate':
-    case 'loss_rate':
-      return 'Tỉ lệ hao hụt';
-    case 'loss_loss_reason':
-    case 'loss_reason':
-      return 'Lý do hao hụt';
-    case 'completed':
-      return 'Hoàn tất lô';
-    default:
-      return key
-          .replaceAll('_', ' ')
-          .split(' ')
-          .where((part) => part.isNotEmpty)
-          .map((part) => part[0].toUpperCase() + part.substring(1))
-          .join(' ');
-  }
-}
-
-String _detailValue(dynamic value) {
-  if (value is bool) return value ? 'Có' : 'Không';
-  if (value is num) {
-    final asDouble = value.toDouble();
-    if (asDouble == asDouble.roundToDouble()) return asDouble.toStringAsFixed(0);
-    return asDouble.toStringAsFixed(2);
-  }
-  if (value is Map) {
-    final product = value['product']?.toString();
-    final quantity = value['quantity'];
-    if (product != null && quantity != null) {
-      return '$product (${_detailValue(quantity)})';
-    }
-    return value.entries.map((entry) => '${entry.key}: ${_detailValue(entry.value)}').join(', ');
-  }
-  return value.toString();
 }
 
 String _mediaName(String input) {

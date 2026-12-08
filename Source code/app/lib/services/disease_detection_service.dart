@@ -251,7 +251,7 @@ class DiseaseDetectionService {
       case 'MODEL_UNAVAILABLE':
         return 'Mô hình AI chưa sẵn sàng. Vui lòng thử lại sau.';
       case 'UNSUPPORTED_CROP':
-        return 'Lô này chưa được hỗ trợ. Hiện mô hình chỉ nhận diện cà chua và ớt chuông.';
+        return 'Loại cây của lô này chưa nằm trong danh sách mô hình AI hỗ trợ.';
       case 'CROP_MISMATCH':
       case 'IMAGE_CROP_MISMATCH':
         return 'Ảnh không khớp với loại cây của lô. Hãy chụp rõ phần lá hoặc quả cần kiểm tra.';

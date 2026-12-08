@@ -1,13 +1,16 @@
+import 'package:app/core/api_client.dart';
 import 'package:app/models/farming_area.dart';
 import 'package:app/models/live_camera.dart';
+import 'package:app/utils/trace_formatters.dart';
 
 class Product {
   final String id;
+  final String? batchCode;
   final String name;
   final String? description;
   final String category;
   final String origin;
-  final String type; // plant | animal
+  final String type; // Plant | Animal
   final double initialQuantity;
   final double currentQuantity;
   final String unit;
@@ -17,7 +20,7 @@ class Product {
   final String? batchTxHash;
   final String status; // draft | active | completed | recalled
   final FarmingArea? farmingArea;
-  final DateTime? cultivationTime;
+  final String? cultivationTime;
   final Map<String, dynamic>? createdBy;
   final DateTime? createdAt;
   final bool isDeleted;
@@ -26,6 +29,7 @@ class Product {
 
   Product({
     required this.id,
+    this.batchCode,
     required this.name,
     this.description,
     required this.category,
@@ -52,38 +56,30 @@ class Product {
   String get batchId => id;
 
   /// Nhãn hiển thị loại sản phẩm
-  String get typeLabel => type == 'animal' ? 'Chăn nuôi' : 'Trồng trọt';
-  String get typeIcon => type == 'animal' ? '🐄' : '🌾';
+  String get typeLabel =>
+      type.toLowerCase() == 'animal' ? 'Chăn nuôi' : 'Trồng trọt';
+  String get typeIcon => type.toLowerCase() == 'animal' ? '🐄' : '🌾';
 
-  /// Nhãn hiển thị trạng thái
-  String get statusLabel {
-    switch (status) {
-      case 'active':
-        return 'Đang sản xuất';
-      case 'completed':
-        return 'Hoàn thành';
-      case 'recalled':
-        return 'Đã thu hồi';
-      default:
-        return 'Nháp';
-    }
-  }
+  /// Nhãn hiển thị trạng thái (đồng bộ với toàn bộ ứng dụng)
+  String get statusLabel => productStatusLabel(status);
 
   /// Tên người tạo
   String get createdByName {
     if (createdBy == null) return 'N/A';
     final first = createdBy!['first_name'] ?? '';
     final last = createdBy!['last_name'] ?? '';
-    return '$first $last'.trim();
+    final full = '$first $last'.trim();
+    return full.isEmpty ? 'N/A' : full;
   }
 
   factory Product.fromJson(Map<String, dynamic> json) => Product(
-    id: json['_id'] as String,
-    name: json['name'] as String,
-    description: json['description'] as String?,
-    category: json['category'] as String? ?? '',
-    origin: json['origin'] as String? ?? '',
-    type: json['type'] as String? ?? 'plant',
+    id: (json['_id'] ?? '').toString(),
+    batchCode: json['batch_code']?.toString(),
+    name: (json['name'] ?? '').toString(),
+    description: json['description']?.toString(),
+    category: json['category']?.toString() ?? '',
+    origin: json['origin']?.toString() ?? '',
+    type: json['type']?.toString() ?? 'Plant',
     initialQuantity: _numToDouble(json['initial_quantity']),
     currentQuantity: _numToDouble(json['current_quantity']),
     unit: json['unit']?.toString() ?? 'kg',
@@ -92,33 +88,36 @@ class Product {
         .whereType<Map<String, dynamic>>()
         .map(LiveCamera.fromJson)
         .toList(),
-    onChainBatchId: json['onChainBatchId'] as String?,
-    batchTxHash: json['batchTxHash'] as String?,
-    status: json['status'] as String? ?? 'draft',
+    onChainBatchId: json['onChainBatchId']?.toString(),
+    batchTxHash: json['batchTxHash']?.toString(),
+    status: json['status']?.toString() ?? 'draft',
     farmingArea: json['farming_area'] is Map<String, dynamic>
         ? FarmingArea.fromJson(json['farming_area'] as Map<String, dynamic>)
         : null,
-    cultivationTime: json['cultivation_time'] != null
-        ? DateTime.tryParse(json['cultivation_time'] as String)
+    cultivationTime: json['cultivation_time']?.toString(),
+    createdBy: json['created_by'] is Map<String, dynamic>
+        ? json['created_by'] as Map<String, dynamic>
         : null,
-    createdBy: json['created_by'] as Map<String, dynamic>?,
     createdAt: json['createdAt'] != null
-        ? DateTime.tryParse(json['createdAt'] as String)
+        ? DateTime.tryParse(json['createdAt'].toString())
         : null,
     isDeleted: json['isDeleted'] == true,
     deletedAt: json['deletedAt'] != null
-        ? DateTime.tryParse(json['deletedAt'] as String)
+        ? DateTime.tryParse(json['deletedAt'].toString())
         : null,
-    deletedBy: json['deleted_by'] as Map<String, dynamic>?,
+    deletedBy: json['deleted_by'] is Map<String, dynamic>
+        ? json['deleted_by'] as Map<String, dynamic>
+        : null,
   );
 
   static List<String> _parseImages(dynamic raw) {
-    if (raw == null) return [];
-    if (raw is! List) return [];
+    if (raw == null || raw is! List) return [];
     return raw
         .map((e) {
-          if (e is Map) return (e['path'] as String?) ?? '';
-          return e.toString();
+          final path = e is Map
+              ? ((e['path'] ?? e['url'])?.toString() ?? '')
+              : e.toString();
+          return resolveMediaUrl(path);
         })
         .where((s) => s.isNotEmpty)
         .toList();

@@ -40,6 +40,12 @@ final productListProvider = FutureProvider.autoDispose<List<Product>>((ref) {
   return ref.read(traceServiceProvider).getProducts();
 });
 
+final publicProductListProvider = FutureProvider.autoDispose<List<Product>>((
+  ref,
+) {
+  return ref.read(traceServiceProvider).getPublicProducts();
+});
+
 final fullTraceProvider = FutureProvider.autoDispose.family<FullTrace, String>((
   ref,
   productId,

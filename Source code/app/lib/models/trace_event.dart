@@ -1,3 +1,5 @@
+import 'package:app/core/api_client.dart';
+
 class TraceEvent {
   final String id;
   final String product;
@@ -10,7 +12,7 @@ class TraceEvent {
   final String? dataHash;
   final String? txHash;
   final int? blockNumber;
-  final String onChainStatus; // pending | confirmed | failed
+  final String onChainStatus; // pending | confirmed | failed | skipped
   final DateTime createdAt;
   final Map<String, dynamic>? recordedBy;
 
@@ -32,38 +34,46 @@ class TraceEvent {
   });
 
   factory TraceEvent.fromJson(Map<String, dynamic> json) => TraceEvent(
-    id: json['_id'] as String,
+    id: (json['_id'] ?? '').toString(),
     product: json['product'] is Map
-        ? json['product']['_id'] as String
-        : json['product'] as String,
-    batchId: json['batchId'] as String? ?? '',
-    eventType: json['eventType'] as String,
-    description: json['description'] as String? ?? '',
-    details: json['details'] as Map<String, dynamic>?,
+        ? (json['product']['_id'] ?? '').toString()
+        : (json['product'] ?? '').toString(),
+    batchId: json['batchId']?.toString() ?? '',
+    eventType: (json['eventType'] ?? '').toString(),
+    description: json['description']?.toString() ?? '',
+    details: json['details'] is Map<String, dynamic>
+        ? json['details'] as Map<String, dynamic>
+        : null,
     images: (json['images'] as List<dynamic>? ?? const [])
-        .map(
-          (item) => item is Map<String, dynamic>
+        .map((item) {
+          final raw = item is Map
               ? (item['path'] ?? item['url'] ?? '').toString()
-              : item.toString(),
-        )
+              : item.toString();
+          return resolveMediaUrl(raw);
+        })
         .where((item) => item.isNotEmpty)
         .toList(),
     videos: (json['videos'] as List<dynamic>? ?? const [])
-        .map(
-          (item) => item is Map<String, dynamic>
+        .map((item) {
+          final raw = item is Map
               ? (item['path'] ?? item['url'] ?? '').toString()
-              : item.toString(),
-        )
+              : item.toString();
+          return resolveMediaUrl(raw);
+        })
         .where((item) => item.isNotEmpty)
         .toList(),
-    dataHash: json['dataHash'] as String?,
-    txHash: json['txHash'] as String?,
-    blockNumber: json['blockNumber'] as int?,
-    onChainStatus: json['onChainStatus'] as String? ?? 'pending',
-    createdAt: DateTime.parse(
-      json['createdAt'] as String? ?? DateTime.now().toIso8601String(),
-    ),
-    recordedBy: json['recorded_by'] as Map<String, dynamic>?,
+    dataHash: json['dataHash']?.toString(),
+    txHash: json['txHash']?.toString(),
+    blockNumber: json['blockNumber'] is num
+        ? (json['blockNumber'] as num).toInt()
+        : null,
+    onChainStatus: json['onChainStatus']?.toString() ?? 'pending',
+    createdAt:
+        DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+        DateTime.now(),
+    recordedBy: json['recorded_by'] is Map<String, dynamic>
+        ? json['recorded_by'] as Map<String, dynamic>
+        : null,
   );
 
   String get eventLabel => _eventLabels[eventType] ?? eventType;
@@ -89,6 +99,7 @@ class TraceEvent {
     'PACKAGING': 'Đóng gói',
     'SHIPPING': 'Vận chuyển',
     'QUALITY_CHECK': 'Kiểm tra chất lượng',
+    'STATUS_UPDATE': 'Cập nhật trạng thái',
   };
 
   static const _eventIcons = {
@@ -102,5 +113,6 @@ class TraceEvent {
     'PACKAGING': '📦',
     'SHIPPING': '🚚',
     'QUALITY_CHECK': '✅',
+    'STATUS_UPDATE': '🔄',
   };
 }

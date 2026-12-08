@@ -69,49 +69,61 @@ class BatchService {
   }
 
   Future<List<Batch>> getBatches() async {
-    final response = await _dio.get('/products/my/products');
-    final payload = response.data;
+    try {
+      final response = await _dio.get('/products/my/products');
+      final payload = response.data;
 
-    final items = payload is List
-        ? payload
-        : (payload is Map<String, dynamic>
-              ? (payload['products'] as List<dynamic>? ?? const [])
-              : const <dynamic>[]);
+      final items = payload is List
+          ? payload
+          : (payload is Map<String, dynamic>
+                ? (payload['products'] as List<dynamic>? ?? const [])
+                : const <dynamic>[]);
 
-    return items
-        .map((item) => _mapProductToBatch(item as Map<String, dynamic>))
-        .toList();
+      return items
+          .whereType<Map<String, dynamic>>()
+          .map(_mapProductToBatch)
+          .toList();
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không tải được danh sách lô sản phẩm.');
+    }
   }
 
   Future<Batch> getTimeline(String batchId) async {
-    final response = await _dio.get('/trace/$batchId');
-    final payload = response.data as Map<String, dynamic>;
+    try {
+      final encoded = Uri.encodeComponent(batchId.trim());
+      final response = await _dio.get('/trace/$encoded');
+      final payload = response.data as Map<String, dynamic>;
 
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    final events = (payload['events'] as List<dynamic>? ?? const []);
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      final events = (payload['events'] as List<dynamic>? ?? const []);
 
-    return Batch(
-      id: (product['_id'] ?? batchId).toString(),
-      batchId: (product['_id'] ?? batchId).toString(),
-      batchCode: (product['batch_code'] ?? '').toString(),
-      productName: (product['name'] ?? '').toString(),
-      productType: (product['category'] ?? product['type'] ?? '').toString(),
-      productKind: (product['type'] ?? 'Plant').toString(),
-      farmingAreaId: _objectId(product['farming_area']),
-      origin: (product['origin'] ?? '').toString(),
-      cultivationTime: (product['cultivation_time'] ?? '').toString(),
-      description: (product['description'] ?? '').toString(),
-      status: (product['status'] ?? 'active').toString(),
-      initialQuantity: _numToDouble(product['initial_quantity']),
-      currentQuantity: _numToDouble(product['current_quantity']),
-      unit: (product['unit'] ?? 'kg').toString(),
-      imageUrls: _mapMediaUrls(product['images']),
-      qrCodeUrl: (product['qrcode'] ?? '').toString(),
-      liveCameras: _mapLiveCameras(product['live_cameras']),
-      events: events
-          .map((item) => _mapTraceEvent(item as Map<String, dynamic>))
-          .toList(),
-    );
+      return Batch(
+        id: (product['_id'] ?? batchId).toString(),
+        batchId: (product['_id'] ?? batchId).toString(),
+        batchCode: (product['batch_code'] ?? '').toString(),
+        productName: (product['name'] ?? '').toString(),
+        productType: (product['category'] ?? product['type'] ?? '').toString(),
+        productKind: (product['type'] ?? 'Plant').toString(),
+        farmingAreaId: _objectId(product['farming_area']),
+        farmingAreaName: _objectName(product['farming_area']),
+        origin: (product['origin'] ?? '').toString(),
+        cultivationTime: (product['cultivation_time'] ?? '').toString(),
+        description: (product['description'] ?? '').toString(),
+        status: (product['status'] ?? 'active').toString(),
+        initialQuantity: _numToDouble(product['initial_quantity']),
+        currentQuantity: _numToDouble(product['current_quantity']),
+        unit: (product['unit'] ?? 'kg').toString(),
+        imageUrls: _mapMediaUrls(product['images']),
+        qrCodeUrl: (product['qrcode'] ?? '').toString(),
+        liveCameras: _mapLiveCameras(product['live_cameras']),
+        events: events
+            .whereType<Map<String, dynamic>>()
+            .map(_mapTraceEvent)
+            .toList(),
+      );
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không tải được nhật ký truy xuất của lô này.');
+    }
   }
 
   Future<BatchEvent> retryBlockchainEvent(String eventId) async {
@@ -190,7 +202,6 @@ class BatchService {
         data: {
           'quantity': quantity,
           'note': note,
-          'loss_reason': note,
           'children': [
             {
               if (childName.trim().isNotEmpty) 'name': childName.trim(),
@@ -222,7 +233,6 @@ class BatchService {
         if (cleanTargetName.isNotEmpty) 'name': cleanTargetName,
       },
       'note': note,
-      'loss_reason': note,
     };
 
     try {
@@ -251,10 +261,14 @@ class BatchService {
     };
     if (quantity != null) data['quantity'] = quantity;
 
-    await _dio.post(
-      '/products/$productId/recall',
-      data: data,
-    );
+    try {
+      await _dio.post(
+        '/products/$productId/recall',
+        data: data,
+      );
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể thực hiện thu hồi lô sản phẩm.');
+    }
   }
 
   Future<Batch> createProduct({
@@ -269,29 +283,37 @@ class BatchService {
     String? farmingArea,
     List<XFile> images = const [],
   }) async {
-    final imagePayload = await _uploadProductImages(images);
+    try {
+      final imagePayload = await _uploadProductImages(images);
 
-    final response = await _dio.post(
-      '/products',
-      data: {
-        'name': name.trim(),
-        'category': category.trim(),
-        'type': type,
-        'description': description.trim(),
-        'origin': origin.trim(),
-        if (cultivationTime != null && cultivationTime.trim().isNotEmpty)
-          'cultivation_time': cultivationTime.trim(),
-        'initial_quantity': initialQuantity,
-        'current_quantity': initialQuantity,
-        'unit': unit.trim().isEmpty ? 'kg' : unit.trim(),
-        if (imagePayload.isNotEmpty) 'images': imagePayload,
-        if (farmingArea != null && farmingArea.trim().isNotEmpty)
-          'farming_area': farmingArea.trim(),
-      },
-    );
-    final payload = response.data as Map<String, dynamic>;
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    return _mapProductToBatch(product);
+      final response = await _dio.post(
+        '/products',
+        options: Options(
+          sendTimeout: const Duration(seconds: 60),
+          receiveTimeout: const Duration(seconds: 60),
+        ),
+        data: {
+          'name': name.trim(),
+          'category': category.trim(),
+          'type': type,
+          'description': description.trim(),
+          'origin': origin.trim(),
+          if (cultivationTime != null && cultivationTime.trim().isNotEmpty)
+            'cultivation_time': cultivationTime.trim(),
+          'initial_quantity': initialQuantity,
+          'current_quantity': initialQuantity,
+          'unit': unit.trim().isEmpty ? 'kg' : unit.trim(),
+          if (imagePayload.isNotEmpty) 'images': imagePayload,
+          if (farmingArea != null && farmingArea.trim().isNotEmpty)
+            'farming_area': farmingArea.trim(),
+        },
+      );
+      final payload = response.data as Map<String, dynamic>;
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      return _mapProductToBatch(product);
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể tạo lô sản phẩm mới.');
+    }
   }
 
   Future<Batch> updateProduct({
@@ -306,31 +328,39 @@ class BatchService {
     List<String>? existingImageUrls,
     List<XFile> newImages = const [],
   }) async {
-    final imagePayload = [
-      for (final url in existingImageUrls ?? const <String>[])
-        _mediaPayloadFromUrl(url),
-      ...await _uploadProductImages(newImages),
-    ];
+    try {
+      final imagePayload = [
+        for (final url in existingImageUrls ?? const <String>[])
+          _mediaPayloadFromUrl(url),
+        ...await _uploadProductImages(newImages),
+      ];
 
-    final response = await _dio.patch(
-      '/products/$productId',
-      data: {
-        'name': name.trim(),
-        'category': category.trim(),
-        if (type != null && type.trim().isNotEmpty) 'type': type.trim(),
-        'description': description.trim(),
-        'origin': origin.trim(),
-        if (cultivationTime != null && cultivationTime.trim().isNotEmpty)
-          'cultivation_time': cultivationTime.trim(),
-        if (farmingArea != null && farmingArea.trim().isNotEmpty)
-          'farming_area': farmingArea.trim(),
-        if (existingImageUrls != null || newImages.isNotEmpty)
-          'images': imagePayload,
-      },
-    );
-    final payload = response.data as Map<String, dynamic>;
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    return _mapProductToBatch(product);
+      final response = await _dio.patch(
+        '/products/$productId',
+        options: Options(
+          sendTimeout: const Duration(seconds: 60),
+          receiveTimeout: const Duration(seconds: 60),
+        ),
+        data: {
+          'name': name.trim(),
+          'category': category.trim(),
+          if (type != null && type.trim().isNotEmpty) 'type': type.trim(),
+          'description': description.trim(),
+          'origin': origin.trim(),
+          if (cultivationTime != null)
+            'cultivation_time': cultivationTime.trim(),
+          if (farmingArea != null && farmingArea.trim().isNotEmpty)
+            'farming_area': farmingArea.trim(),
+          if (existingImageUrls != null || newImages.isNotEmpty)
+            'images': imagePayload,
+        },
+      );
+      final payload = response.data as Map<String, dynamic>;
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      return _mapProductToBatch(product);
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể cập nhật thông tin lô.');
+    }
   }
 
   Future<Batch> updateProductStatus({
@@ -339,17 +369,21 @@ class BatchService {
     required String reason,
     String? note,
   }) async {
-    final response = await _dio.patch(
-      '/products/$productId/status',
-      data: {
-        'status': status,
-        'reason': reason.trim(),
-        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
-      },
-    );
-    final payload = response.data as Map<String, dynamic>;
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    return _mapProductToBatch(product);
+    try {
+      final response = await _dio.patch(
+        '/products/$productId/status',
+        data: {
+          'status': status,
+          'reason': reason.trim(),
+          if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        },
+      );
+      final payload = response.data as Map<String, dynamic>;
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      return _mapProductToBatch(product);
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể cập nhật trạng thái lô.');
+    }
   }
 
   Future<CreateEventResult> addFarmingEvent({
@@ -360,59 +394,67 @@ class BatchService {
     List<XFile> videos = const [],
     Map<String, dynamic>? details,
   }) async {
-    final uploadedMedia = await _uploadMediaFiles([...images, ...videos]);
-    final imagePayload = uploadedMedia
-        .where((item) => item.mediaType == 'image')
-        .map((item) => item.toTracePayload())
-        .toList();
-    final videoPayload = uploadedMedia
-        .where((item) => item.mediaType == 'video')
-        .map((item) => item.toTracePayload())
-        .toList();
+    try {
+      final uploadedMedia = await _uploadMediaFiles([...images, ...videos]);
+      final imagePayload = uploadedMedia
+          .where((item) => item.mediaType == 'image')
+          .map((item) => item.toTracePayload())
+          .toList();
+      final videoPayload = uploadedMedia
+          .where((item) => item.mediaType == 'video')
+          .map((item) => item.toTracePayload())
+          .toList();
 
-    final response = await _dio.post(
-      '/trace/events',
-      data: {
-        'product': batchId,
-        'eventType': actionType,
-        'description': note,
-        'details': details ?? const {},
-        'images': imagePayload,
-        'videos': videoPayload,
-      },
-    );
+      final response = await _dio.post(
+        '/trace/events',
+        options: Options(
+          sendTimeout: const Duration(seconds: 60),
+          receiveTimeout: const Duration(seconds: 90),
+        ),
+        data: {
+          'product': batchId,
+          'eventType': actionType,
+          'description': note,
+          'details': details ?? const {},
+          'images': imagePayload,
+          'videos': videoPayload,
+        },
+      );
 
-    final payload = response.data as Map<String, dynamic>;
-    final event =
-        (payload['event'] as Map<String, dynamic>?) ??
-        (payload['traceEvent'] as Map<String, dynamic>?) ??
-        const {};
-    final blockchain =
-        payload['blockchain'] as Map<String, dynamic>? ?? const {};
-    final message =
-        (payload['msg'] ??
-                payload['message'] ??
-                payload['warning'] ??
-                (blockchain.isNotEmpty
-                    ? 'Đã lưu nhật ký và ghi nhận xác thực thành công.'
-                    : 'Đã lưu nhật ký nhưng blockchain chưa được cấu hình.'))
-            .toString();
+      final payload = response.data as Map<String, dynamic>;
+      final event =
+          (payload['event'] as Map<String, dynamic>?) ??
+          (payload['traceEvent'] as Map<String, dynamic>?) ??
+          const {};
+      final blockchain =
+          payload['blockchain'] as Map<String, dynamic>? ?? const {};
+      final message =
+          (payload['msg'] ??
+                  payload['message'] ??
+                  payload['warning'] ??
+                  (blockchain.isNotEmpty
+                      ? 'Đã lưu nhật ký và ghi nhận xác thực thành công.'
+                      : 'Đã lưu nhật ký nhưng blockchain chưa được cấu hình.'))
+              .toString();
 
-    return CreateEventResult(
-      message: message,
-      batchId: batchId,
-      transactionHash:
-          (payload['txHash'] ?? blockchain['txHash'] ?? event['txHash'] ?? '')
-              .toString(),
-      dataHash:
-          payload['dataHash']?.toString() ??
-          blockchain['dataHash']?.toString() ??
-          event['dataHash']?.toString(),
-      onChainStatus:
-          (payload['onChainStatus'] ?? event['onChainStatus'] ?? 'pending')
-              .toString(),
-      warning: payload['warning']?.toString(),
-    );
+      return CreateEventResult(
+        message: message,
+        batchId: batchId,
+        transactionHash:
+            (payload['txHash'] ?? blockchain['txHash'] ?? event['txHash'] ?? '')
+                .toString(),
+        dataHash:
+            payload['dataHash']?.toString() ??
+            blockchain['dataHash']?.toString() ??
+            event['dataHash']?.toString(),
+        onChainStatus:
+            (payload['onChainStatus'] ?? event['onChainStatus'] ?? 'pending')
+                .toString(),
+        warning: payload['warning']?.toString(),
+      );
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể lưu sự kiện nhật ký.');
+    }
   }
 
   Batch _mapProductToBatch(Map<String, dynamic> product) {
@@ -425,6 +467,7 @@ class BatchService {
       productType: (product['category'] ?? product['type'] ?? '').toString(),
       productKind: (product['type'] ?? 'Plant').toString(),
       farmingAreaId: _objectId(product['farming_area']),
+      farmingAreaName: _objectName(product['farming_area']),
       origin: (product['origin'] ?? '').toString(),
       cultivationTime: (product['cultivation_time'] ?? '').toString(),
       description: (product['description'] ?? '').toString(),
@@ -475,46 +518,68 @@ class BatchService {
     return (raw ?? '').toString();
   }
 
-  Future<List<LiveCamera>> getProductCameras(String productId) async {
-    final response = await _dio.get('/products/$productId');
-    final payload = response.data as Map<String, dynamic>;
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    final raw = product['live_cameras'] as List<dynamic>? ?? const [];
+  String _objectName(dynamic raw) {
+    if (raw is Map<String, dynamic>) return (raw['name'] ?? '').toString();
+    return '';
+  }
 
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(LiveCamera.fromJson)
-        .toList();
+  Future<List<LiveCamera>> getProductCameras(String productId) async {
+    try {
+      final response = await _dio.get('/products/$productId');
+      final payload = response.data as Map<String, dynamic>;
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      final raw = product['live_cameras'] as List<dynamic>? ?? const [];
+
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(LiveCamera.fromJson)
+          .toList();
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không tải được danh sách camera của lô.');
+    }
   }
 
   Future<List<LiveCamera>> updateProductCameras({
     required String productId,
     required List<LiveCamera> cameras,
   }) async {
-    final response = await _dio.patch(
-      '/products/$productId/cameras',
-      data: {
-        'live_cameras': cameras
-            .map(
-              (camera) => {
-                'name': camera.name.trim(),
-                'stream_url': camera.streamUrl.trim(),
-                'location': camera.location.trim(),
-                'is_active': camera.isActive,
-              },
-            )
-            .toList(),
-      },
-    );
+    try {
+      final response = await _dio.patch(
+        '/products/$productId/cameras',
+        data: {
+          'live_cameras': cameras
+              .map(
+                (camera) => {
+                  'name': camera.name.trim(),
+                  'stream_url': camera.streamUrl.trim(),
+                  'location': camera.location.trim(),
+                  'is_active': camera.isActive,
+                  if (camera.thumbnail != null &&
+                      camera.thumbnail!.trim().isNotEmpty)
+                    'thumbnail': camera.thumbnail!.trim(),
+                },
+              )
+              .toList(),
+        },
+      );
 
-    final payload = response.data as Map<String, dynamic>;
-    final product = payload['product'] as Map<String, dynamic>? ?? const {};
-    final raw = product['live_cameras'] as List<dynamic>? ?? const [];
+      final payload = response.data as Map<String, dynamic>;
+      final product = payload['product'] as Map<String, dynamic>? ?? const {};
+      final raw = product['live_cameras'] as List<dynamic>? ?? const [];
 
-    return raw
-        .whereType<Map<String, dynamic>>()
-        .map(LiveCamera.fromJson)
-        .toList();
+      return raw
+          .whereType<Map<String, dynamic>>()
+          .map(LiveCamera.fromJson)
+          .toList();
+    } on DioException catch (error) {
+      _handleDioError(error, 'Không thể cập nhật camera cho lô.');
+    }
+  }
+
+  String? _formatRecordedBy(dynamic raw) {
+    if (raw is! Map<String, dynamic>) return null;
+    final full = '${raw['first_name'] ?? ''} ${raw['last_name'] ?? ''}'.trim();
+    return full.isEmpty ? null : full;
   }
 
   BatchEvent _mapTraceEvent(Map<String, dynamic> event) {
@@ -551,11 +616,7 @@ class BatchService {
       blockNumber: event['blockNumber'] is num
           ? (event['blockNumber'] as num).toInt()
           : null,
-      actor:
-          event['actor']?.toString() ??
-          (event['recorded_by'] is Map<String, dynamic>
-              ? (event['recorded_by']['first_name'] ?? '').toString()
-              : null),
+      actor: event['actor']?.toString() ?? _formatRecordedBy(event['recorded_by']),
       onChainStatus: (event['onChainStatus'] ?? 'pending').toString(),
       createdAt:
           DateTime.tryParse((event['createdAt'] ?? '').toString()) ??
@@ -582,7 +643,14 @@ class BatchService {
       );
     }
 
-    final response = await _dio.post('/upload/media', data: formData);
+    final response = await _dio.post(
+      '/upload/media',
+      data: formData,
+      options: Options(
+        sendTimeout: const Duration(seconds: 90),
+        receiveTimeout: const Duration(seconds: 120),
+      ),
+    );
     final payload = response.data;
 
     final list = payload is Map<String, dynamic>
@@ -618,32 +686,31 @@ class BatchService {
   }
 
   Map<String, dynamic> _mediaPayloadFromUrl(String url) {
-    final uri = Uri.tryParse(url.trim());
+    final trimmed = url.trim();
+    final uri = Uri.tryParse(trimmed);
+    final isLocalUpload =
+        uri != null && uri.hasScheme && uri.path.startsWith('/uploads/');
     final path = uri == null
-        ? url.trim()
-        : (uri.hasScheme ? uri.path : uri.toString());
-    final parts = path.split('/').where((part) => part.isNotEmpty).toList();
+        ? trimmed
+        : (uri.hasScheme ? (isLocalUpload ? uri.path : trimmed) : trimmed);
+    final parts = (uri?.path ?? path)
+        .split('/')
+        .where((part) => part.isNotEmpty)
+        .toList();
     final filename = parts.isEmpty ? null : parts.last;
 
     return {
-      'path': path.startsWith('/') ? path : '/$path',
+      'path': path.startsWith('http://') ||
+              path.startsWith('https://') ||
+              path.startsWith('/')
+          ? path
+          : '/$path',
       'filename': filename ?? 'image',
     };
   }
 
-  String _resolveMediaUrl(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return '';
-
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      return trimmed;
-    }
-
-    final baseUri = Uri.parse(_dio.options.baseUrl);
-    final rootUri = baseUri.replace(path: '/', query: '', fragment: '');
-    final normalized = trimmed.startsWith('/') ? trimmed : '/$trimmed';
-    return rootUri.resolve(normalized).toString();
-  }
+  String _resolveMediaUrl(String value) =>
+      resolveMediaUrl(value, baseUrl: _dio.options.baseUrl);
 
   MediaType _guessMediaType(String fileName) {
     final ext = fileName.split('.').last.toLowerCase();

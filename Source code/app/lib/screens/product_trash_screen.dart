@@ -16,6 +16,7 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
   bool _loading = true;
   String? _error;
   List<Product> _products = [];
+  final Set<String> _busyIds = {};
 
   @override
   void initState() {
@@ -39,6 +40,8 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
   }
 
   Future<void> _restore(Product product) async {
+    if (_busyIds.contains(product.id)) return;
+    setState(() => _busyIds.add(product.id));
     try {
       await ref.read(batchServiceProvider).restoreProduct(product.id);
       ref.invalidate(batchListProvider);
@@ -51,16 +54,19 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
       );
     } catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(product.id));
     }
   }
 
   Future<void> _permanentDelete(Product product) async {
+    if (_busyIds.contains(product.id)) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Xóa vĩnh viễn?'),
         content: Text(
-          'Chỉ lô chưa có nhật ký, tồn kho, kiểm nghiệm hoặc dữ liệu chuỗi cung ứng mới được xóa thật. Bạn muốn xóa "${product.name}"?',
+          'Chỉ lô chưa có nhật ký, tồn kho, kiểm nghiệm hoặc dữ liệu chuỗi cung ứng mới có thể xóa vĩnh viễn. Bạn muốn xóa "${product.name}"?',
         ),
         actions: [
           TextButton(
@@ -68,16 +74,19 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
             child: const Text('Hủy'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Xóa'),
+            child: const Text('Xóa vĩnh viễn'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
+    setState(() => _busyIds.add(product.id));
     try {
       await ref.read(batchServiceProvider).permanentDeleteProduct(product.id);
+      ref.invalidate(batchListProvider);
       if (!mounted) return;
       setState(() {
         _products = _products.where((item) => item.id != product.id).toList();
@@ -87,20 +96,28 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
       );
     } catch (error) {
       if (mounted) setState(() => _error = _friendlyError(error));
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(product.id));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final auth = ref.watch(authStateProvider);
-    final role = (auth?['user']?['role'] ?? auth?['role'] ?? '').toString();
+    final role = (auth?['user']?['role'] ?? auth?['role'] ?? '')
+        .toString()
+        .toLowerCase();
     final canPermanentDelete = role == 'admin';
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Thùng rác lô nông sản'),
         actions: [
-          IconButton(onPressed: _load, icon: const Icon(Icons.refresh_rounded)),
+          IconButton(
+            tooltip: 'Tải lại',
+            onPressed: _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
         ],
       ),
       body: GlassPageBackground(
@@ -110,28 +127,42 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
                 onRefresh: _load,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                   children: [
                     GlassPanel(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
                       child: Row(
                         children: [
                           const GlassIconCapsule(
                             icon: Icons.delete_outline_rounded,
                             color: AppColors.danger,
-                            size: 56,
+                            size: 40,
                           ),
-                          const SizedBox(width: 14),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Lô đã lưu trữ',
-                                  style: Theme.of(context).textTheme.titleLarge,
+                                  '${_products.length} lô đã lưu trữ',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 15,
+                                    color: AppColors.ink,
+                                  ),
                                 ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 2),
                                 Text(
-                                  '${_products.length} lô trong thùng rác. Có thể khôi phục hoặc xóa vĩnh viễn nếu chưa có lịch sử liên quan.',
+                                  canPermanentDelete
+                                      ? 'Có thể khôi phục hoặc xóa vĩnh viễn nếu lô chưa phát sinh dữ liệu liên quan.'
+                                      : 'Các lô đã lưu trữ có thể được khôi phục lại về danh sách hoạt động.',
+                                  style: const TextStyle(
+                                    color: AppColors.muted,
+                                    fontSize: 12.5,
+                                  ),
                                 ),
                               ],
                             ),
@@ -141,36 +172,86 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
                     ),
                     if (_error != null) ...[
                       const SizedBox(height: 12),
-                      GlassPanel(
-                        colors: [
-                          const Color(0xFFFFF1F2).withValues(alpha: 0.82),
-                          Colors.white.withValues(alpha: 0.46),
-                        ],
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.dangerBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppColors.danger.withValues(alpha: 0.25),
+                          ),
+                        ),
                         child: Row(
                           children: [
                             const Icon(
                               Icons.error_outline_rounded,
                               color: AppColors.danger,
+                              size: 20,
                             ),
                             const SizedBox(width: 10),
-                            Expanded(child: Text(_error!)),
+                            Expanded(
+                              child: Text(
+                                _error!,
+                                style: const TextStyle(
+                                  color: AppColors.danger,
+                                  fontSize: 13.5,
+                                ),
+                              ),
+                            ),
                             IconButton(
+                              visualDensity: VisualDensity.compact,
                               onPressed: () => setState(() => _error = null),
-                              icon: const Icon(Icons.close_rounded),
+                              icon: const Icon(
+                                Icons.close_rounded,
+                                color: AppColors.danger,
+                                size: 18,
+                              ),
                             ),
                           ],
                         ),
                       ),
                     ],
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     if (_products.isEmpty)
-                      const GlassPanel(child: Text('Thùng rác đang trống.'))
+                      GlassPanel(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 20,
+                          vertical: 32,
+                        ),
+                        child: Column(
+                          children: [
+                            const GlassIconCapsule(
+                              icon: Icons.delete_sweep_outlined,
+                              color: AppColors.muted,
+                              size: 56,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Thùng rác đang trống',
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Các lô nông sản bị xóa mềm sẽ xuất hiện tại đây để bạn khôi phục khi cần.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
                     else
                       ..._products.map(
                         (product) => Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: _TrashProductCard(
                             product: product,
+                            busy: _busyIds.contains(product.id),
                             canPermanentDelete: canPermanentDelete,
                             onRestore: () => _restore(product),
                             onPermanentDelete: () => _permanentDelete(product),
@@ -188,12 +269,14 @@ class _ProductTrashScreenState extends ConsumerState<ProductTrashScreen> {
 class _TrashProductCard extends StatelessWidget {
   const _TrashProductCard({
     required this.product,
+    required this.busy,
     required this.canPermanentDelete,
     required this.onRestore,
     required this.onPermanentDelete,
   });
 
   final Product product;
+  final bool busy;
   final bool canPermanentDelete;
   final VoidCallback onRestore;
   final VoidCallback onPermanentDelete;
@@ -204,9 +287,10 @@ class _TrashProductCard extends StatelessWidget {
     final deletedByName = deletedBy == null
         ? ''
         : '${deletedBy['first_name'] ?? ''} ${deletedBy['last_name'] ?? ''}'
-              .trim();
+            .trim();
 
     return GlassPanel(
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -216,9 +300,9 @@ class _TrashProductCard extends StatelessWidget {
               const GlassIconCapsule(
                 icon: Icons.inventory_2_outlined,
                 color: AppColors.ink,
-                size: 52,
+                size: 44,
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -226,12 +310,19 @@ class _TrashProductCard extends StatelessWidget {
                     Text(
                       product.name,
                       style: const TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15.5,
+                        color: AppColors.ink,
                       ),
                     ),
-                    const SizedBox(height: 4),
-                    Text('${product.category} • ${product.origin}'),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${product.category} • ${product.origin}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: AppColors.muted,
+                      ),
+                    ),
                     const SizedBox(height: 4),
                     Text(
                       'Lưu trữ: ${_date(product.deletedAt)}${deletedByName.isEmpty ? '' : ' bởi $deletedByName'}',
@@ -246,21 +337,25 @@ class _TrashProductCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: onRestore,
+                  onPressed: busy ? null : onRestore,
                   icon: const Icon(Icons.restore_rounded),
-                  label: const Text('Khôi phục'),
+                  label: Text(busy ? 'Đang xử lý...' : 'Khôi phục'),
                 ),
               ),
               if (canPermanentDelete) ...[
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: onPermanentDelete,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                      side: const BorderSide(color: AppColors.danger),
+                    ),
+                    onPressed: busy ? null : onPermanentDelete,
                     icon: const Icon(Icons.delete_forever_outlined),
                     label: const Text('Xóa hẳn'),
                   ),

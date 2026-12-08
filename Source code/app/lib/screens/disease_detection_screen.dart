@@ -2,6 +2,7 @@ import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
 import 'package:app/models/disease_detection.dart';
 import 'package:app/providers/providers.dart';
+import 'package:app/utils/trace_formatters.dart';
 import 'package:app/widgets/liquid_glass.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -85,10 +86,23 @@ class _DiseaseDetectionScreenState
       if (crops.isEmpty) return false;
       final source = _normalize('${batch.productName} ${batch.productType}');
       return crops.any(
-        (crop) =>
-            crop.aliases.any((alias) => source.contains(_normalize(alias))),
+        (crop) => [crop.label, crop.code, ...crop.aliases].any((alias) {
+          final normalizedAlias = _normalize(alias);
+          return normalizedAlias.length > 1 && source.contains(normalizedAlias);
+        }),
       );
     }).toList();
+  }
+
+  Batch? _pickDefaultBatch(List<Batch> supported) {
+    if (supported.isEmpty) return null;
+    for (final batch in supported) {
+      if (batch.status == 'active') return batch;
+    }
+    for (final batch in supported) {
+      if (batch.status != 'recalled' && batch.status != 'draft') return batch;
+    }
+    return supported.first;
   }
 
   List<DiseaseDetection> get _visibleDetections {
@@ -191,9 +205,7 @@ class _DiseaseDetectionScreenState
       );
       final nextProductId = currentStillAvailable
           ? _productId
-          : supported.isNotEmpty
-          ? supported.first.batchId
-          : '';
+          : _pickDefaultBatch(supported)?.batchId ?? '';
       if (mounted) setState(() => _productId = nextProductId);
       if (nextProductId.isNotEmpty) {
         await _checkProductCapability(nextProductId, showProgress: false);
@@ -446,6 +458,7 @@ class _DiseaseDetectionScreenState
             child: const Text('Hủy'),
           ),
           FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Xóa'),
           ),
@@ -696,7 +709,7 @@ class _HeaderCard extends StatelessWidget {
     final statusIcon = !loaded
         ? Icons.cloud_sync_outlined
         : ready
-        ? Icons.cloud_done_outlined
+        ? Icons.check_circle_rounded
         : Icons.cloud_off_outlined;
     final statusLabel = !loaded
         ? 'Chưa tải được trạng thái AI'
@@ -704,67 +717,61 @@ class _HeaderCard extends StatelessWidget {
         ? 'AI sẵn sàng'
         : 'AI chưa sẵn sàng';
     final statusColor = !loaded
-        ? const Color(0xFFB7791F)
+        ? AppColors.warning
         : ready
         ? AppColors.pine
         : AppColors.danger;
+    final cropsText = capabilities?.supportedCrops.isNotEmpty == true
+        ? capabilities!.supportedCrops.map((c) => c.label).join(', ')
+        : '';
+
     return GlassPanel(
-      colors: [
-        const Color(0xFFEAF8EF).withValues(alpha: 0.9),
-        Colors.white.withValues(alpha: 0.65),
-      ],
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Row(
         children: [
-          Row(
-            children: [
-              const GlassIconCapsule(
-                icon: Icons.health_and_safety_outlined,
-                size: 58,
-                color: AppColors.pine,
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          GlassIconCapsule(icon: statusIcon, size: 40, color: statusColor),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      'Sàng lọc bệnh bằng AI',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      statusLabel,
+                      style: TextStyle(
+                        color: statusColor,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                      ),
                     ),
-                    const SizedBox(height: 4),
                     Text(
-                      '$total kết quả đã lưu. Chụp cận cảnh lá, đủ sáng và không dùng ảnh sản phẩm đã thu hoạch.',
+                      '• $total kết quả',
+                      style: const TextStyle(
+                        color: AppColors.muted,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _StatusPill(
-                icon: statusIcon,
-                label: statusLabel,
-                color: statusColor,
-              ),
-              if ((capabilities?.model.version ?? '').isNotEmpty)
-                _StatusPill(
-                  icon: Icons.memory_rounded,
-                  label: capabilities!.model.version!,
-                  color: AppColors.forest,
-                ),
-              ...?capabilities?.supportedCrops.map(
-                (crop) => _StatusPill(
-                  icon: Icons.eco_outlined,
-                  label: crop.label,
-                  color: AppColors.pine,
-                ),
-              ),
-            ],
+                if (cropsText.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Hỗ trợ: $cropsText',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.muted,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ],
       ),
@@ -828,7 +835,10 @@ class _AnalyzerCard extends StatelessWidget {
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 5),
-          const Text('AI hiện hỗ trợ ảnh lá cà chua và ớt chuông.'),
+          Text(
+            'Chụp cận cảnh lá đủ sáng để AI sàng lọc chính xác hơn.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
           const SizedBox(height: 16),
           DropdownButtonFormField<String>(
             key: ValueKey(productId),
@@ -840,15 +850,21 @@ class _AnalyzerCard extends StatelessWidget {
             ),
             items: batches
                 .map(
-                  (batch) => DropdownMenuItem(
-                    value: batch.batchId,
-                    child: Text(
-                      batch.batchCode.isEmpty
-                          ? batch.productName
-                          : '${batch.productName} • ${batch.batchCode}',
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
+                  (batch) {
+                    final statusSuffix = batch.status == 'active'
+                        ? ''
+                        : ' (${productStatusLabel(batch.status)})';
+                    final baseLabel = batch.batchCode.isEmpty
+                        ? batch.productName
+                        : '${batch.productName} • ${batch.batchCode}';
+                    return DropdownMenuItem(
+                      value: batch.batchId,
+                      child: Text(
+                        '$baseLabel$statusSuffix',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  },
                 )
                 .toList(),
             onChanged: saving
@@ -865,6 +881,9 @@ class _AnalyzerCard extends StatelessWidget {
             hasBatches: batches.isNotEmpty,
             supported: support?.supported,
             cropLabel: _cropLabel(capabilities, support?.cropCode),
+            supportedCropLabels: (capabilities?.supportedCrops ?? const [])
+                .map((c) => c.label)
+                .toList(),
             reason: support?.reason,
             detail: support?.detail,
           ),
@@ -991,6 +1010,7 @@ class _ProductSupportPanel extends StatelessWidget {
     required this.hasBatches,
     required this.supported,
     required this.cropLabel,
+    this.supportedCropLabels = const [],
     required this.reason,
     required this.detail,
   });
@@ -1001,6 +1021,7 @@ class _ProductSupportPanel extends StatelessWidget {
   final bool hasBatches;
   final bool? supported;
   final String? cropLabel;
+  final List<String> supportedCropLabels;
   final String? reason;
   final String? detail;
 
@@ -1021,7 +1042,10 @@ class _ProductSupportPanel extends StatelessWidget {
     } else if (!hasBatches) {
       color = const Color(0xFFB7791F);
       icon = Icons.info_outline_rounded;
-      message = 'Không tìm thấy lô cà chua hoặc ớt chuông thuộc tài khoản này.';
+      final cropsList = supportedCropLabels.isEmpty
+          ? 'cây trồng được AI hỗ trợ'
+          : supportedCropLabels.join(', ');
+      message = 'Chưa có lô phù hợp ($cropsList) thuộc tài khoản này.';
     } else if (checking) {
       color = AppColors.muted;
       icon = Icons.hourglass_top_rounded;
@@ -1204,13 +1228,12 @@ class _DetectionCard extends StatelessWidget {
                 label: '${detection.imageUrls.length} ảnh',
                 color: AppColors.forest,
               ),
-              _StatusPill(
-                icon: legacy
-                    ? Icons.rule_folder_outlined
-                    : Icons.memory_rounded,
-                label: legacy ? 'Kết quả quy tắc cũ' : detection.modelVersion,
-                color: AppColors.muted,
-              ),
+              if (legacy)
+                const _StatusPill(
+                  icon: Icons.rule_folder_outlined,
+                  label: 'Kết quả quy tắc cũ',
+                  color: AppColors.muted,
+                ),
             ],
           ),
           if (previewUrls.isNotEmpty) ...[

@@ -1,8 +1,9 @@
-import 'dart:ui';
-
 import 'package:app/core/theme.dart';
 import 'package:flutter/material.dart';
 
+/// Clean, crisp page surface matching the agricultural design system.
+/// Preserves the legacy widget name for zero breaking imports while avoiding
+/// muddy pastel radial blobs and excessive repaint overhead.
 class GlassPageBackground extends StatelessWidget {
   const GlassPageBackground({super.key, required this.child});
 
@@ -10,54 +11,21 @@ class GlassPageBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFF7FAF2), Color(0xFFECF5E8), Color(0xFFF6F0DF)],
-        ),
-      ),
-      child: Stack(
-        children: [
-          const Positioned(
-            top: -100,
-            right: -60,
-            child: _GlowBubble(
-              size: 260,
-              colors: [Color(0x55A3D089), Color(0x00A3D089)],
-            ),
-          ),
-          const Positioned(
-            top: 180,
-            left: -70,
-            child: _GlowBubble(
-              size: 220,
-              colors: [Color(0x6DEDE3BE), Color(0x00EDE3BE)],
-            ),
-          ),
-          const Positioned(
-            bottom: -70,
-            right: -30,
-            child: _GlowBubble(
-              size: 240,
-              colors: [Color(0x55F3D89E), Color(0x00F3D89E)],
-            ),
-          ),
-          Positioned.fill(child: child),
-        ],
-      ),
+    return ColoredBox(
+      color: AppColors.canvas,
+      child: child,
     );
   }
 }
 
+/// Crisp, high-contrast elevated surface card without GPU-heavy BackdropFilter blur.
 class GlassPanel extends StatelessWidget {
   const GlassPanel({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(20),
-    this.radius = 28,
-    this.blur = 20,
+    this.padding = const EdgeInsets.all(16),
+    this.radius = 16,
+    this.blur = 0,
     this.borderColor,
     this.colors,
   });
@@ -71,47 +39,42 @@ class GlassPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final resolvedColors =
-        colors ??
-        [
-          Colors.white.withValues(alpha: 0.52),
-          Colors.white.withValues(alpha: 0.20),
-        ];
+    final effectiveRadius = radius > 20 ? 16.0 : radius;
+    final hasCustomTint = colors != null && colors!.isNotEmpty;
+    final tint = hasCustomTint ? colors!.first : null;
+    final isDangerTint = tint != null &&
+        (tint.toARGB32() == 0xFFFFF1F2 ||
+            (tint.r > 0.7 && tint.g < 0.45 && tint.b < 0.45));
+    final backgroundColor = isDangerTint ? AppColors.dangerBg : AppColors.surface;
+    final resolvedBorderColor =
+        borderColor ?? (isDangerTint ? const Color(0xFFFCA5A5) : AppColors.border);
+
+    final radiusGeo = BorderRadius.circular(effectiveRadius);
 
     return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
+        color: backgroundColor,
+        borderRadius: radiusGeo,
+        border: Border.all(color: resolvedBorderColor),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x1F1C3825),
-            blurRadius: 34,
-            offset: Offset(0, 14),
+            color: Color(0x0D123222),
+            blurRadius: 12,
+            offset: Offset(0, 3),
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: resolvedColors,
-              ),
-              border: Border.all(color: borderColor ?? AppColors.glassLine),
-            ),
-            child: child,
-          ),
-        ),
+      child: Material(
+        type: MaterialType.transparency,
+        borderRadius: radiusGeo,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(padding: padding, child: child),
       ),
     );
   }
 }
 
+/// Clean tinted icon badge without nested blur containers.
 class GlassIconCapsule extends StatelessWidget {
   const GlassIconCapsule({
     super.key,
@@ -126,40 +89,15 @@ class GlassIconCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassPanel(
-      padding: EdgeInsets.zero,
-      radius: size * 0.46,
-      blur: 18,
-      colors: [
-        Colors.white.withValues(alpha: 0.44),
-        Colors.white.withValues(alpha: 0.2),
-      ],
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: Icon(icon, color: color),
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.11),
+        borderRadius: BorderRadius.circular((size * 0.32).clamp(10.0, 16.0)),
       ),
-    );
-  }
-}
-
-class _GlowBubble extends StatelessWidget {
-  const _GlowBubble({required this.size, required this.colors});
-
-  final double size;
-  final List<Color> colors;
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: RadialGradient(colors: colors),
-        ),
-      ),
+      child: Icon(icon, color: color, size: (size * 0.5).clamp(18.0, 28.0)),
     );
   }
 }

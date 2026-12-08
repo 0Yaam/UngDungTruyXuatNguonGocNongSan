@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:app/core/router.dart';
 import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
 import 'package:app/providers/providers.dart';
@@ -52,7 +53,7 @@ const Map<String, List<_DetailFieldSpec>> _detailTemplateByAction = {
     ),
     _DetailFieldSpec(
       key: 'dosage',
-      label: 'Lưu lượng / Liều lượng',
+      label: 'Liều lượng',
       hint: 'VD: 30',
       keyboardType: TextInputType.numberWithOptions(decimal: true),
     ),
@@ -144,7 +145,7 @@ const Map<String, List<_ActionSampleDraft>> _sampleDraftByAction = {
       note:
           'Gieo giống ST25 đợt 1 trên diện tích 1.2ha, đất đủ ẩm và đã xử lý cỏ nền trước 24 giờ.',
       details: {
-        'seedType': 'Lua ST25',
+        'seedType': 'Lúa ST25',
         'seedAmount': '120',
         'seedUnit': 'kg/ha',
       },
@@ -153,7 +154,7 @@ const Map<String, List<_ActionSampleDraft>> _sampleDraftByAction = {
       note:
           'Gieo dặm bổ sung tại các điểm thưa để đồng đều mật độ, hoàn tất trước 09:30 sáng.',
       details: {
-        'seedType': 'Lua ST25 (gieo dam)',
+        'seedType': 'Lúa ST25 (gieo dặm)',
         'seedAmount': '18',
         'seedUnit': 'kg/ha',
       },
@@ -162,105 +163,105 @@ const Map<String, List<_ActionSampleDraft>> _sampleDraftByAction = {
   'FERTILIZING': [
     _ActionSampleDraft(
       note:
-          'Bon phan lot NPK 16-16-8, ket hop voi xu ly goc de tang kha nang hap thu dau vu.',
+          'Bón phân lót NPK 16-16-8, kết hợp xử lý gốc để tăng khả năng hấp thu đầu vụ.',
       details: {
         'fertilizerType': 'NPK 16-16-8',
         'dosage': '35',
         'dosageUnit': 'kg/ha',
-        'method': 'Bon goc dong deu',
+        'method': 'Bón gốc đồng đều',
       },
     ),
     _ActionSampleDraft(
       note:
-          'Bon bo sung huu co vi sinh sau mua nhe, giup phuc hoi bo re va giu am dat.',
+          'Bón bổ sung hữu cơ vi sinh sau mưa nhẹ, giúp phục hồi bộ rễ và giữ ẩm đất.',
       details: {
-        'fertilizerType': 'Huu co vi sinh',
+        'fertilizerType': 'Hữu cơ vi sinh',
         'dosage': '420',
         'dosageUnit': 'kg/ha',
-        'method': 'Rai quanh goc + tuoi bo tro',
+        'method': 'Rải quanh gốc + tưới bổ trợ',
       },
     ),
   ],
   'WATERING': [
     _ActionSampleDraft(
       note:
-          'Tuoi buoi sang luc 05:40, du tri muc am dat on dinh trong giai doan sinh truong manh.',
+          'Tưới buổi sáng lúc 05:40, duy trì mức ẩm đất ổn định trong giai đoạn sinh trưởng mạnh.',
       details: {
         'waterVolume': '1400',
-        'waterUnit': 'lit/ha',
-        'wateringMethod': 'Tuoi nho giot',
+        'waterUnit': 'lít/ha',
+        'wateringMethod': 'Tưới nhỏ giọt',
       },
     ),
     _ActionSampleDraft(
       note:
-          'Dieu chinh lich tuoi sau dot nang nong, chia lam 2 luot de tranh soc nhiet cho cay.',
+          'Điều chỉnh lịch tưới sau đợt nắng nóng, chia làm 2 lượt để tránh sốc nhiệt cho cây.',
       details: {
         'waterVolume': '1650',
-        'waterUnit': 'lit/ha',
-        'wateringMethod': 'Phun mua ap luc thap',
+        'waterUnit': 'lít/ha',
+        'wateringMethod': 'Phun mưa áp lực thấp',
       },
     ),
   ],
   'PEST_CONTROL': [
     _ActionSampleDraft(
       note:
-          'Phat hien ray nau mat do thap, xu ly bang che pham sinh hoc vao buoi chieu mat troi.',
+          'Phát hiện rầy nâu mật độ thấp, xử lý bằng chế phẩm sinh học vào buổi chiều mát trời.',
       details: {
-        'pestName': 'Ray nau',
-        'treatment': 'Phun che pham neem + theo doi 48h',
-        'dosage': '0.45 lit/ha',
+        'pestName': 'Rầy nâu',
+        'treatment': 'Phun chế phẩm neem + theo dõi 48h',
+        'dosage': '0.45 lít/ha',
       },
     ),
     _ActionSampleDraft(
       note:
-          'Kiem soat nam dao o giai doan de nhanh, uu tien bien phap tong hop han che ton du.',
+          'Kiểm soát nấm đạo ôn giai đoạn đẻ nhánh, ưu tiên biện pháp tổng hợp hạn chế tồn dư.',
       details: {
-        'pestName': 'Nam dao on',
-        'treatment': 'Phun sinh hoc ket hop tia tan la benh',
-        'dosage': '0.6 lit/ha',
+        'pestName': 'Nấm đạo ôn',
+        'treatment': 'Phun sinh học kết hợp tỉa tán lá bệnh',
+        'dosage': '0.6 lít/ha',
       },
     ),
   ],
   'HARVESTING': [
     _ActionSampleDraft(
       note:
-          'Thu hoach dot 1 khi do chin dat yeu cau, tach lo A/B de de truy vet va bao quan.',
-      details: {'yield': '2.8', 'yieldUnit': 'tan', 'qualityGrade': 'Loai A'},
+          'Thu hoạch đợt 1 khi độ chín đạt yêu cầu, tách lô A/B để dễ truy vết và bảo quản.',
+      details: {'yield': '2.8', 'yieldUnit': 'tấn', 'qualityGrade': 'Loại A'},
     ),
     _ActionSampleDraft(
       note:
-          'Thu hoach hoan tat, kiem tra nhanh do am truoc khi dua vao cong doan dong goi.',
-      details: {'yield': '3.1', 'yieldUnit': 'tan', 'qualityGrade': 'Loai A+'},
+          'Thu hoạch hoàn tất, kiểm tra nhanh độ ẩm trước khi đưa vào công đoạn đóng gói.',
+      details: {'yield': '3.1', 'yieldUnit': 'tấn', 'qualityGrade': 'Loại A+'},
     ),
   ],
   'PACKAGING': [
     _ActionSampleDraft(
       note:
-          'Dong goi theo quy cach 5kg/bao, dan ma lot va tem truy xuat cho tung kien hang.',
-      details: {'packageType': 'Bao hut am 5kg', 'packageCount': '560'},
+          'Đóng gói theo quy cách 5kg/bao, dán mã lô và tem truy xuất cho từng kiện hàng.',
+      details: {'packageType': 'Bao hút ẩm 5kg', 'packageCount': '560'},
     ),
     _ActionSampleDraft(
       note:
-          'Dong goi bo sung cho kenh sieu thi, bo tri khay lot va ma QR ben ngoai thung.',
-      details: {'packageType': 'Thung carton 10kg', 'packageCount': '220'},
+          'Đóng gói bổ sung cho kênh siêu thị, bố trí khay lót và mã QR bên ngoài thùng.',
+      details: {'packageType': 'Thùng carton 10kg', 'packageCount': '220'},
     ),
   ],
   'SHIPPING': [
     _ActionSampleDraft(
       note:
-          'Ban giao lo hang cho kho trung chuyen, xe lanh duy tri nhiet do on dinh trong suot hanh trinh.',
+          'Bàn giao lô hàng cho kho trung chuyển, xe lạnh duy trì nhiệt độ ổn định trong suốt hành trình.',
       details: {
-        'vehicle': 'Xe tai lanh 2 tan',
-        'destination': 'Kho Thu Duc - TP.HCM',
+        'vehicle': 'Xe tải lạnh 2 tấn',
+        'destination': 'Kho Thủ Đức - TP.HCM',
         'distanceKm': '42',
       },
     ),
     _ActionSampleDraft(
       note:
-          'Van chuyen den diem phan phoi mien Dong, da niem phong kien va doi chieu so luong truoc khi xuat ben.',
+          'Vận chuyển đến điểm phân phối miền Đông, đã niêm phong kiện và đối chiếu số lượng trước khi xuất bến.',
       details: {
-        'vehicle': 'Xe tai kin 3.5 tan',
-        'destination': 'Trung tam phan phoi Bien Hoa',
+        'vehicle': 'Xe tải kín 3.5 tấn',
+        'destination': 'Trung tâm phân phối Biên Hòa',
         'distanceKm': '68',
       },
     ),
@@ -291,11 +292,13 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
   final _noteController = TextEditingController();
   final _picker = ImagePicker();
   final Map<String, TextEditingController> _detailControllers = {};
+  final Set<TextEditingController> _pendingDisposeControllers = {};
   final Map<String, int> _sampleCursorByAction = {};
 
   String? _selectedBatchId;
   String _selectedActionType = _actionTypes.first;
   List<XFile> _selectedImages = const [];
+  final Map<String, Uint8List> _imageBytesCache = {};
   List<XFile> _selectedVideos = const [];
   bool _submitting = false;
 
@@ -312,57 +315,98 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
     for (final controller in _detailControllers.values) {
       controller.dispose();
     }
+    for (final controller in _pendingDisposeControllers) {
+      controller.dispose();
+    }
+    _pendingDisposeControllers.clear();
     super.dispose();
   }
 
-  Future<void> _pickFromCamera() async {
-    final file = await _picker.pickImage(
-      source: ImageSource.camera,
-      imageQuality: 80,
-    );
-    if (file == null) return;
+  Future<void> _cacheImageBytes(List<XFile> files) async {
+    for (final file in files) {
+      if (_imageBytesCache.containsKey(file.path)) continue;
+      try {
+        _imageBytesCache[file.path] = await file.readAsBytes();
+      } catch (_) {}
+    }
+  }
 
-    setState(() {
-      _selectedImages = [..._selectedImages, file];
-    });
+  Future<void> _pickFromCamera() async {
+    try {
+      final file = await _picker.pickImage(
+        source: ImageSource.camera,
+        imageQuality: 80,
+      );
+      if (file == null || !mounted) return;
+      await _cacheImageBytes([file]);
+      if (!mounted) return;
+      setState(() => _selectedImages = [..._selectedImages, file]);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể mở camera: $error')),
+      );
+    }
   }
 
   Future<void> _pickFromGallery() async {
-    final files = await _picker.pickMultiImage(imageQuality: 80);
-    if (files.isEmpty) return;
-
-    setState(() {
-      _selectedImages = [..._selectedImages, ...files];
-    });
+    try {
+      final files = await _picker.pickMultiImage(imageQuality: 80);
+      if (files.isEmpty || !mounted) return;
+      await _cacheImageBytes(files);
+      if (!mounted) return;
+      setState(() => _selectedImages = [..._selectedImages, ...files]);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể chọn ảnh: $error')),
+      );
+    }
   }
 
   Future<void> _pickVideoFromGallery() async {
-    final file = await _picker.pickVideo(source: ImageSource.gallery);
-    if (file == null) return;
-
-    setState(() {
-      _selectedVideos = [..._selectedVideos, file];
-    });
+    try {
+      final file = await _picker.pickVideo(source: ImageSource.gallery);
+      if (file == null || !mounted) return;
+      setState(() => _selectedVideos = [..._selectedVideos, file]);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể chọn video: $error')),
+      );
+    }
   }
 
   Future<void> _pickVideoFromCamera() async {
-    final file = await _picker.pickVideo(source: ImageSource.camera);
-    if (file == null) return;
-
-    setState(() {
-      _selectedVideos = [..._selectedVideos, file];
-    });
+    try {
+      final file = await _picker.pickVideo(source: ImageSource.camera);
+      if (file == null || !mounted) return;
+      setState(() => _selectedVideos = [..._selectedVideos, file]);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể quay video: $error')),
+      );
+    }
   }
 
   void _syncDetailControllersForAction() {
     final previousValues = _detailControllers.map(
       (key, value) => MapEntry(key, value.text.trim()),
     );
-
-    for (final controller in _detailControllers.values) {
-      controller.dispose();
-    }
+    final oldControllers = _detailControllers.values.toList();
     _detailControllers.clear();
+
+    if (oldControllers.isNotEmpty) {
+      _pendingDisposeControllers.addAll(oldControllers);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final controller in oldControllers) {
+          if (_pendingDisposeControllers.remove(controller)) {
+            controller.dispose();
+          }
+        }
+      });
+    }
 
     final specs = _detailTemplateByAction[_selectedActionType] ?? const [];
     for (final spec in specs) {
@@ -411,18 +455,21 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
   }
 
   Future<void> _submit() async {
+    if (_submitting) return;
+    FocusScope.of(context).unfocus();
     if (!_formKey.currentState!.validate()) return;
     if (_selectedBatchId == null || _selectedBatchId!.isEmpty) return;
 
     setState(() => _submitting = true);
 
     final details = _buildDetailsPayload();
+    final batchId = _selectedBatchId!;
 
     try {
       final result = await ref
           .read(batchServiceProvider)
           .addFarmingEvent(
-            batchId: _selectedBatchId!,
+            batchId: batchId,
             actionType: _selectedActionType,
             note: _noteController.text.trim(),
             images: _selectedImages,
@@ -432,82 +479,111 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
 
       if (!mounted) return;
 
-      ref.invalidate(batchTimelineProvider(_selectedBatchId!));
+      ref.invalidate(batchTimelineProvider(batchId));
+      ref.invalidate(fullTraceProvider(batchId));
       ref.invalidate(batchListProvider);
+      setState(() => _submitting = false);
 
-      await showDialog<void>(
+      final openTimeline = await showDialog<bool>(
         context: context,
-        builder: (context) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(28),
+        builder: (dialogContext) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.check_circle_rounded, color: AppColors.pine),
+              SizedBox(width: 8),
+              Expanded(child: Text('Đã lưu nhật ký')),
+            ],
           ),
-          title: const Text('Đã lưu nhật ký thành công'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(result.message),
               if (result.warning != null && result.warning!.isNotEmpty) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
                   result.warning!,
-                  style: const TextStyle(color: AppColors.muted, height: 1.45),
+                  style: const TextStyle(
+                    color: AppColors.warning,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                  ),
                 ),
               ],
-              const SizedBox(height: 16),
-              const Text(
-                'Trạng thái xác nhận',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                result.onChainStatus == 'confirmed'
-                    ? 'Đã xác nhận'
-                    : result.onChainStatus == 'skipped'
-                    ? 'Chưa cấu hình blockchain'
-                    : result.onChainStatus == 'failed'
-                    ? 'Gửi xác nhận thất bại'
-                    : 'Đang chờ xử lý',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Mã giao dịch',
-                style: TextStyle(fontWeight: FontWeight.w800),
-              ),
-              const SizedBox(height: 8),
-              SelectableText(
-                result.transactionHash.isEmpty
-                    ? 'Chưa có mã giao dịch'
-                    : result.transactionHash,
-                style: const TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 12,
-                  color: AppColors.ink,
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Xác thực blockchain: ${result.onChainStatus == 'confirmed' ? 'Đã xác nhận' : result.onChainStatus == 'skipped' ? 'Lưu nội bộ' : result.onChainStatus == 'failed' ? 'Gửi thất bại' : 'Đang chờ xử lý'}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink,
+                        fontSize: 13,
+                      ),
+                    ),
+                    if (result.transactionHash.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      SelectableText(
+                        result.transactionHash,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11,
+                          color: AppColors.muted,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
             ],
           ),
           actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Ghi tiếp'),
+            ),
             FilledButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Đóng'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Xem timeline'),
             ),
           ],
         ),
       );
 
+      if (!mounted) return;
       setState(() {
         _noteController.clear();
         _selectedImages = const [];
+        _imageBytesCache.clear();
         _selectedVideos = const [];
         _selectedActionType = _actionTypes.first;
         _syncDetailControllersForAction();
       });
+
+      if (openTimeline == true && mounted) {
+        Navigator.pushNamed(
+          context,
+          '${AppRouter.timeline}?batchId=${Uri.encodeQueryComponent(batchId)}',
+        );
+      }
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Không lưu được nhật ký: $error')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Không lưu được nhật ký: ${error.toString().replaceFirst('Exception: ', '')}',
+          ),
+          backgroundColor: AppColors.danger,
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() => _submitting = false);
@@ -515,13 +591,57 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
     }
   }
 
+  bool get _hasUnsavedChanges =>
+      _noteController.text.trim().isNotEmpty ||
+      _selectedImages.isNotEmpty ||
+      _selectedVideos.isNotEmpty ||
+      _detailControllers.values.any((c) => c.text.trim().isNotEmpty);
+
+  Future<bool> _confirmDiscard() async {
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Bỏ nhật ký đang ghi?'),
+        content: const Text(
+          'Nội dung và minh chứng bạn vừa nhập chưa được lưu sẽ bị mất.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Ở lại'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Bỏ nhật ký'),
+          ),
+        ],
+      ),
+    );
+    return leave == true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final batchesAsync = ref.watch(batchListProvider);
     final textTheme = Theme.of(context).textTheme;
+    final canPop = Navigator.canPop(context);
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Thêm nhật ký canh tác')),
+    return PopScope(
+      canPop: !canPop,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _submitting) return;
+        if (!_hasUnsavedChanges || await _confirmDiscard()) {
+          if (context.mounted && Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
+        }
+      },
+      child: Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: canPop,
+        title: const Text('Ghi nhật ký canh tác'),
+      ),
       body: GlassPageBackground(
         child: Stack(
           children: [
@@ -531,31 +651,117 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
                 child: Padding(
                   padding: const EdgeInsets.all(24),
                   child: GlassPanel(
-                    child: Text(
-                      'Không tải được danh sách lô.\n$error',
-                      textAlign: TextAlign.center,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const GlassIconCapsule(
+                          icon: Icons.cloud_off_rounded,
+                          color: AppColors.danger,
+                          size: 52,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'Không tải được danh sách lô.\n${error.toString().replaceFirst('Exception: ', '')}',
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 14),
+                        FilledButton.icon(
+                          onPressed: () => ref.invalidate(batchListProvider),
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('Thử lại'),
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
               data: (batches) {
+                if (batches.isEmpty) {
+                  return RefreshIndicator(
+                    onRefresh: () async {
+                      ref.invalidate(batchListProvider);
+                      try {
+                        await ref.read(batchListProvider.future);
+                      } catch (_) {}
+                    },
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(24),
+                      children: [
+                        const SizedBox(height: 56),
+                        GlassPanel(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 28,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const GlassIconCapsule(
+                                icon: Icons.edit_note_rounded,
+                                color: AppColors.pine,
+                                size: 56,
+                              ),
+                              const SizedBox(height: 14),
+                              Text(
+                                'Chưa có lô nông sản để ghi nhật ký',
+                                textAlign: TextAlign.center,
+                                style: textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Hãy tạo ít nhất một lô nông sản trước khi bắt đầu ghi nhật ký canh tác và xác thực blockchain.',
+                                textAlign: TextAlign.center,
+                                style: textTheme.bodyMedium,
+                              ),
+                              const SizedBox(height: 18),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: () async {
+                                    await Navigator.pushNamed(
+                                      context,
+                                      AppRouter.createProduct,
+                                    );
+                                    if (mounted) {
+                                      ref.invalidate(batchListProvider);
+                                    }
+                                  },
+                                  icon: const Icon(Icons.add_rounded),
+                                  label: const Text('Tạo lô mới ngay'),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
                 final editableBatches = batches
-                    .where((batch) => batch.status != 'completed')
+                    .where(
+                      (batch) =>
+                          batch.status != 'completed' &&
+                          batch.status != 'recalled',
+                    )
                     .toList();
                 final selectedBatch = _findBatchById(batches, _selectedBatchId);
+                final isSelectedLocked = selectedBatch == null ||
+                    selectedBatch.status == 'completed' ||
+                    selectedBatch.status == 'recalled';
                 final canSubmit =
-                    editableBatches.isNotEmpty &&
-                    selectedBatch != null &&
-                    selectedBatch.status != 'completed';
+                    editableBatches.isNotEmpty && !isSelectedLocked;
 
-                if ((_selectedBatchId == null ||
-                        selectedBatch?.status == 'completed') &&
+                if ((_selectedBatchId == null || isSelectedLocked) &&
                     editableBatches.isNotEmpty) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     if (!mounted) return;
                     final current = _findBatchById(batches, _selectedBatchId);
                     if (_selectedBatchId != null &&
-                        current?.status != 'completed') {
+                        current != null &&
+                        current.status != 'completed' &&
+                        current.status != 'recalled') {
                       return;
                     }
                     setState(
@@ -564,128 +770,20 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
                   });
                 }
 
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                  children: [
-                    GlassPanel(
-                      padding: const EdgeInsets.all(0),
-                      colors: [
-                        Colors.white.withValues(alpha: 0.66),
-                        const Color(0xBDE4F2D8),
-                      ],
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(28),
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [Color(0xFF2A7F45), Color(0xFF5AA265)],
-                            ),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(22),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Ghi nhận nhật ký canh tác',
-                                  style: TextStyle(
-                                    color: Color(0xFFEAF8EE),
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  'Cập nhật thông tin mới cho lô nông sản.',
-                                  style: textTheme.headlineSmall?.copyWith(
-                                    fontSize: 24,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                const Text(
-                                  'Ghi chú, ảnh và video minh chứng sẽ được lưu cùng sự kiện để phục vụ truy xuất và đối chiếu về sau.',
-                                  style: TextStyle(
-                                    color: Color(0xFFEFF8F0),
-                                    height: 1.5,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    GlassPanel(
-                      radius: 22,
-                      padding: const EdgeInsets.all(14),
-                      colors: [
-                        Colors.white.withValues(alpha: 0.44),
-                        Colors.white.withValues(alpha: 0.18),
-                      ],
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          _DraftPill(
-                            icon: Icons.track_changes_rounded,
-                            label: _labelForAction(_selectedActionType),
-                          ),
-                          _DraftPill(
-                            icon: Icons.perm_media_rounded,
-                            label:
-                                '${_selectedImages.length + _selectedVideos.length} media',
-                          ),
-                          _DraftPill(
-                            icon: Icons.inventory_2_outlined,
-                            label: selectedBatch != null
-                                ? 'Lô ${selectedBatch.batchId}'
-                                : 'Chưa chọn lô',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    if (selectedBatch != null)
+                return Form(
+                  key: _formKey,
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+                    children: [
                       GlassPanel(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Lô đang thao tác',
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
                             Text(
-                              selectedBatch.productName,
-                              style: textTheme.titleLarge,
+                              'Chọn lô & công đoạn',
+                              style: textTheme.titleMedium,
                             ),
-                            const SizedBox(height: 4),
-                            Text('Mã lô: ${selectedBatch.batchId}'),
-                            if (selectedBatch.origin.isNotEmpty) ...[
-                              const SizedBox(height: 2),
-                              Text('Xuất xứ: ${selectedBatch.origin}'),
-                            ],
-                          ],
-                        ),
-                      ),
-                    const SizedBox(height: 16),
-                    GlassPanel(
-                      child: Form(
-                        key: _formKey,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Thông tin nhật ký',
-                              style: textTheme.titleLarge,
-                            ),
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 12),
                             _BatchDropdown(
                               batches: editableBatches,
                               selectedBatchId: _selectedBatchId,
@@ -693,100 +791,141 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
                                 setState(() => _selectedBatchId = value);
                               },
                             ),
+                            if (selectedBatch != null) ...[
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  const Icon(
+                                    Icons.place_outlined,
+                                    size: 15,
+                                    color: AppColors.muted,
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Expanded(
+                                    child: Text(
+                                      selectedBatch.origin.isEmpty
+                                          ? 'Mã lô: ${selectedBatch.batchCode.isNotEmpty ? selectedBatch.batchCode : selectedBatch.batchId}'
+                                          : '${selectedBatch.batchCode.isNotEmpty ? '${selectedBatch.batchCode} • ' : ''}${selectedBatch.origin}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: textTheme.bodySmall,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                             if (batches.isNotEmpty &&
                                 editableBatches.isEmpty) ...[
-                              const SizedBox(height: 12),
-                              const Text(
-                                'Tất cả lô đã hoàn thành. Muốn bổ sung nhật ký, hãy chuyển trạng thái lô về đang sản xuất/đang theo dõi.',
-                                style: TextStyle(
-                                  color: AppColors.danger,
-                                  fontWeight: FontWeight.w700,
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.dangerBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: const Text(
+                                  'Tất cả lô đã hoàn thành hoặc đã thu hồi nên không thể ghi thêm nhật ký.',
+                                  style: TextStyle(
+                                    color: AppColors.danger,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                             ],
                             const SizedBox(height: 14),
-                            DropdownButtonFormField<String>(
-                              initialValue: _selectedActionType,
-                              decoration: const InputDecoration(
-                                labelText: 'Công đoạn canh tác',
-                                prefixIcon: Icon(Icons.track_changes_rounded),
-                              ),
-                              items: _actionTypes
-                                  .map(
-                                    (value) => DropdownMenuItem(
-                                      value: value,
-                                      child: Text(_labelForAction(value)),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: (value) {
-                                if (value == null) return;
-                                setState(() {
-                                  _selectedActionType = value;
-                                  _syncDetailControllersForAction();
-                                });
-                              },
-                            ),
-                            const SizedBox(height: 10),
-                            Align(
-                              alignment: Alignment.centerRight,
-                              child: OutlinedButton.icon(
-                                onPressed: _fillWithSampleDraft,
-                                icon: const Icon(Icons.auto_awesome_rounded),
-                                label: const Text('Điền dữ liệu mẫu thực tế'),
+                            const Text(
+                              'Công đoạn canh tác',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.muted,
                               ),
                             ),
                             const SizedBox(height: 8),
-                            const Text(
-                              'Gợi ý: có thể bấm nhiều lần để xoay qua các bộ dữ liệu mẫu theo công đoạn.',
-                              style: TextStyle(
-                                color: AppColors.muted,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: _actionTypes.map((type) {
+                                final selected = _selectedActionType == type;
+                                return ChoiceChip(
+                                  label: Text(_shortLabelForAction(type)),
+                                  selected: selected,
+                                  showCheckmark: false,
+                                  avatar: Icon(
+                                    _iconForAction(type),
+                                    size: 16,
+                                    color: selected
+                                        ? Colors.white
+                                        : AppColors.pine,
+                                  ),
+                                  onSelected: (_) {
+                                    if (_selectedActionType == type) return;
+                                    FocusScope.of(context).unfocus();
+                                    setState(() {
+                                      _selectedActionType = type;
+                                      _syncDetailControllersForAction();
+                                    });
+                                  },
+                                );
+                              }).toList(),
                             ),
-                            if ((_detailTemplateByAction[_selectedActionType] ??
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      GlassPanel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Chi tiết ${_shortLabelForAction(_selectedActionType).toLowerCase()}',
+                                    style: textTheme.titleMedium,
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  onPressed: _fillWithSampleDraft,
+                                  icon: const Icon(
+                                    Icons.auto_awesome_outlined,
+                                    size: 17,
+                                  ),
+                                  label: const Text('Điền mẫu'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            ...(_detailTemplateByAction[_selectedActionType] ??
                                     const <_DetailFieldSpec>[])
-                                .isNotEmpty) ...[
-                              const SizedBox(height: 14),
-                              Text(
-                                'Chi tiết công đoạn',
-                                style: textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 8),
-                              ...(_detailTemplateByAction[_selectedActionType] ??
-                                      const <_DetailFieldSpec>[])
-                                  .map(
-                                    (spec) => Padding(
-                                      padding: const EdgeInsets.only(
-                                        bottom: 10,
+                                .map(
+                                  (spec) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 10),
+                                    child: TextFormField(
+                                      key: ValueKey(
+                                        '$_selectedActionType:${spec.key}',
                                       ),
-                                      child: TextFormField(
-                                        controller:
-                                            _detailControllers[spec.key],
-                                        keyboardType: spec.keyboardType,
-                                        decoration: InputDecoration(
-                                          labelText: spec.label,
-                                          hintText: spec.hint,
-                                          prefixIcon: const Icon(
-                                            Icons.tune_rounded,
-                                          ),
-                                        ),
+                                      controller: _detailControllers[spec.key],
+                                      keyboardType: spec.keyboardType,
+                                      textInputAction: TextInputAction.next,
+                                      decoration: InputDecoration(
+                                        labelText: spec.label,
+                                        hintText: spec.hint,
                                       ),
                                     ),
                                   ),
-                            ],
-                            const SizedBox(height: 14),
+                                ),
+                            const SizedBox(height: 4),
                             TextFormField(
                               controller: _noteController,
-                              minLines: 5,
-                              maxLines: 7,
+                              minLines: 3,
+                              maxLines: 6,
                               decoration: const InputDecoration(
-                                labelText: 'Ghi chú chi tiết',
+                                labelText: 'Ghi chú chi tiết *',
                                 hintText:
-                                    'Ví dụ: Tưới nước lúc 6h sáng, bón phân hữu cơ 5kg, ghi nhận tình trạng cây trồng...',
+                                    'VD: Tưới nhỏ giọt lúc 6h sáng, kiểm tra độ ẩm đất đạt yêu cầu...',
                                 alignLabelWithHint: true,
-                                prefixIcon: Icon(Icons.description_outlined),
                               ),
                               validator: (value) {
                                 if (value == null || value.trim().isEmpty) {
@@ -798,152 +937,149 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
                           ],
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    GlassPanel(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('Media minh chứng', style: textTheme.titleLarge),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Đính kèm ảnh/video thực tế để hồ sơ truy xuất không bị mất khi mở lại ứng dụng.',
-                          ),
-                          const SizedBox(height: 16),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _pickFromCamera,
-                                  icon: const Icon(Icons.camera_alt_rounded),
-                                  label: const Text('Chụp ảnh'),
+                      const SizedBox(height: 12),
+                      GlassPanel(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Ảnh & video minh chứng',
+                                    style: textTheme.titleMedium,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _pickFromGallery,
-                                  icon: const Icon(Icons.photo_library_rounded),
-                                  label: const Text('Thư viện'),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _pickVideoFromCamera,
-                                  icon: const Icon(Icons.videocam_rounded),
-                                  label: const Text('Quay video'),
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: _pickVideoFromGallery,
-                                  icon: const Icon(Icons.video_library_rounded),
-                                  label: const Text('Chọn video'),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          if (_selectedImages.isEmpty &&
-                              _selectedVideos.isEmpty)
-                            GlassPanel(
-                              radius: 22,
-                              padding: const EdgeInsets.all(16),
-                              colors: [
-                                Colors.white.withValues(alpha: 0.26),
-                                Colors.white.withValues(alpha: 0.12),
+                                if (_selectedImages.isNotEmpty ||
+                                    _selectedVideos.isNotEmpty)
+                                  Text(
+                                    '${_selectedImages.length} ảnh • ${_selectedVideos.length} video',
+                                    style: textTheme.bodySmall?.copyWith(
+                                      color: AppColors.pine,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
                               ],
-                              child: const Text(
-                                'Chưa chọn media. Bạn vẫn có thể lưu nhật ký chỉ với ghi chú và chi tiết công đoạn.',
-                              ),
-                            )
-                          else ...[
-                            if (_selectedImages.isNotEmpty)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  'Ảnh đã chọn (${_selectedImages.length})',
-                                  style: textTheme.titleMedium,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Đính kèm hình ảnh hoặc video thực tế (tùy chọn).',
+                              style: textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: _pickFromCamera,
+                                    icon: const Icon(
+                                      Icons.camera_alt_outlined,
+                                      size: 19,
+                                    ),
+                                    label: const Text('Chụp ảnh'),
+                                  ),
                                 ),
-                              ),
-                            if (_selectedImages.isNotEmpty)
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: _pickFromGallery,
+                                    icon: const Icon(
+                                      Icons.photo_library_outlined,
+                                      size: 19,
+                                    ),
+                                    label: const Text('Thư viện'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: _pickVideoFromCamera,
+                                    icon: const Icon(
+                                      Icons.videocam_outlined,
+                                      size: 19,
+                                    ),
+                                    label: const Text('Quay video'),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: _pickVideoFromGallery,
+                                    icon: const Icon(
+                                      Icons.video_library_outlined,
+                                      size: 19,
+                                    ),
+                                    label: const Text('Chọn video'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_selectedImages.isNotEmpty) ...[
+                              const SizedBox(height: 12),
                               SizedBox(
-                                height: 110,
+                                height: 96,
                                 child: ListView.separated(
                                   scrollDirection: Axis.horizontal,
                                   itemCount: _selectedImages.length,
-                                  separatorBuilder: (context, index) =>
-                                      const SizedBox(width: 10),
+                                  separatorBuilder: (_, _) =>
+                                      const SizedBox(width: 8),
                                   itemBuilder: (context, index) {
                                     final image = _selectedImages[index];
+                                    final cachedBytes =
+                                        _imageBytesCache[image.path];
                                     return Stack(
                                       children: [
                                         ClipRRect(
                                           borderRadius: BorderRadius.circular(
-                                            22,
+                                            12,
                                           ),
-                                          child: FutureBuilder<Uint8List>(
-                                            future: image.readAsBytes(),
-                                            builder: (context, snapshot) {
-                                              if (snapshot.connectionState !=
-                                                  ConnectionState.done) {
-                                                return Container(
-                                                  width: 110,
-                                                  height: 110,
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.22),
-                                                  child: const Center(
-                                                    child:
-                                                        CircularProgressIndicator(
-                                                          strokeWidth: 2,
-                                                        ),
-                                                  ),
-                                                );
-                                              }
-
-                                              if (!snapshot.hasData) {
-                                                return Container(
-                                                  width: 110,
-                                                  height: 110,
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.22),
+                                          child: cachedBytes != null
+                                              ? Image.memory(
+                                                  cachedBytes,
+                                                  width: 96,
+                                                  height: 96,
+                                                  fit: BoxFit.cover,
+                                                )
+                                              : Container(
+                                                  width: 96,
+                                                  height: 96,
+                                                  color: AppColors.surfaceSubtle,
                                                   child: const Icon(
-                                                    Icons.broken_image_outlined,
+                                                    Icons.image_outlined,
                                                     color: AppColors.muted,
                                                   ),
-                                                );
-                                              }
-
-                                              return Image.memory(
-                                                snapshot.data!,
-                                                width: 110,
-                                                height: 110,
-                                                fit: BoxFit.cover,
-                                              );
-                                            },
-                                          ),
+                                                ),
                                         ),
                                         Positioned(
-                                          top: 8,
-                                          right: 8,
-                                          child: InkWell(
-                                            onTap: () {
-                                              setState(() {
-                                                _selectedImages = [
-                                                  ..._selectedImages,
-                                                ]..removeAt(index);
-                                              });
-                                            },
-                                            child: const GlassIconCapsule(
-                                              icon: Icons.close_rounded,
-                                              size: 30,
-                                              color: AppColors.ink,
+                                          top: 4,
+                                          right: 4,
+                                          child: Material(
+                                            color: Colors.black.withValues(
+                                              alpha: 0.65,
+                                            ),
+                                            shape: const CircleBorder(),
+                                            child: InkWell(
+                                              customBorder:
+                                                  const CircleBorder(),
+                                              onTap: () {
+                                                setState(() {
+                                                  _selectedImages = [
+                                                    ..._selectedImages,
+                                                  ]..removeAt(index);
+                                                });
+                                              },
+                                              child: const Padding(
+                                                padding: EdgeInsets.all(5),
+                                                child: Icon(
+                                                  Icons.close_rounded,
+                                                  size: 16,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -952,114 +1088,70 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
                                   },
                                 ),
                               ),
+                            ],
                             if (_selectedVideos.isNotEmpty) ...[
-                              const SizedBox(height: 12),
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  'Video đã chọn (${_selectedVideos.length})',
-                                  style: textTheme.titleMedium,
-                                ),
-                              ),
-                              SizedBox(
-                                height: 96,
-                                child: ListView.separated(
-                                  scrollDirection: Axis.horizontal,
-                                  itemCount: _selectedVideos.length,
-                                  separatorBuilder: (context, index) =>
-                                      const SizedBox(width: 10),
-                                  itemBuilder: (context, index) {
-                                    final video = _selectedVideos[index];
-                                    return SizedBox(
-                                      width: 190,
-                                      child: GlassPanel(
-                                        radius: 20,
-                                        padding: const EdgeInsets.fromLTRB(
-                                          12,
-                                          10,
-                                          8,
-                                          10,
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: _selectedVideos
+                                    .asMap()
+                                    .entries
+                                    .map(
+                                      (entry) => InputChip(
+                                        avatar: const Icon(
+                                          Icons.videocam_rounded,
+                                          size: 16,
+                                          color: AppColors.pine,
                                         ),
-                                        colors: [
-                                          Colors.white.withValues(alpha: 0.3),
-                                          Colors.white.withValues(alpha: 0.14),
-                                        ],
-                                        child: Row(
-                                          children: [
-                                            Container(
-                                              width: 36,
-                                              height: 36,
-                                              decoration: BoxDecoration(
-                                                shape: BoxShape.circle,
-                                                color: AppColors.pine
-                                                    .withValues(alpha: 0.16),
-                                              ),
-                                              child: const Icon(
-                                                Icons.play_arrow_rounded,
-                                                color: AppColors.pine,
-                                              ),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Text(
-                                                video.name,
-                                                maxLines: 2,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: AppColors.ink,
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                            ),
-                                            IconButton(
-                                              onPressed: () {
-                                                setState(() {
-                                                  _selectedVideos = [
-                                                    ..._selectedVideos,
-                                                  ]..removeAt(index);
-                                                });
-                                              },
-                                              icon: const Icon(
-                                                Icons.close_rounded,
-                                                color: AppColors.muted,
-                                              ),
-                                            ),
-                                          ],
+                                        label: Text(
+                                          entry.value.name,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
+                                        onDeleted: () {
+                                          setState(() {
+                                            _selectedVideos = [
+                                              ..._selectedVideos,
+                                            ]..removeAt(entry.key);
+                                          });
+                                        },
                                       ),
-                                    );
-                                  },
-                                ),
+                                    )
+                                    .toList(),
                               ),
                             ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 18),
-                    FilledButton.icon(
-                      onPressed: _submitting || !canSubmit ? null : _submit,
-                      icon: const Icon(Icons.cloud_upload_rounded),
-                      label: const Text('Lưu nhật ký và gửi xác nhận'),
-                    ),
-                  ],
+                      const SizedBox(height: 16),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 52,
+                        child: FilledButton.icon(
+                          onPressed: _submitting || !canSubmit ? null : _submit,
+                          icon: const Icon(Icons.cloud_upload_outlined),
+                          label: const Text('Lưu nhật ký & ghi blockchain'),
+                        ),
+                      ),
+                    ],
+                  ),
                 );
               },
             ),
             if (_submitting)
               Positioned.fill(
                 child: ColoredBox(
-                  color: Colors.black.withValues(alpha: 0.22),
-                  child: Center(
+                  color: Colors.black.withValues(alpha: 0.3),
+                  child: const Center(
                     child: GlassPanel(
-                      padding: const EdgeInsets.all(24),
-                      child: const Column(
+                      padding: EdgeInsets.all(24),
+                      child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           CircularProgressIndicator(),
-                          SizedBox(height: 16),
+                          SizedBox(height: 14),
                           Text(
-                            'Đang gửi dữ liệu và chờ hệ thống xác nhận...',
+                            'Đang lưu nhật ký và xác thực...',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontWeight: FontWeight.w700,
@@ -1075,6 +1167,7 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -1095,7 +1188,7 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
       case 'WATERING':
         return 'Tưới nước';
       case 'PEST_CONTROL':
-        return 'Chăm sóc / Kiểm soát sâu bệnh';
+        return 'Kiểm soát sâu bệnh';
       case 'HARVESTING':
         return 'Thu hoạch';
       case 'PACKAGING':
@@ -1104,6 +1197,48 @@ class _AddEventScreenState extends ConsumerState<AddEventScreen> {
         return 'Vận chuyển';
       default:
         return actionType;
+    }
+  }
+
+  String _shortLabelForAction(String actionType) {
+    switch (actionType) {
+      case 'SEEDING':
+        return 'Gieo hạt';
+      case 'FERTILIZING':
+        return 'Bón phân';
+      case 'WATERING':
+        return 'Tưới nước';
+      case 'PEST_CONTROL':
+        return 'Sâu bệnh';
+      case 'HARVESTING':
+        return 'Thu hoạch';
+      case 'PACKAGING':
+        return 'Đóng gói';
+      case 'SHIPPING':
+        return 'Vận chuyển';
+      default:
+        return actionType;
+    }
+  }
+
+  IconData _iconForAction(String actionType) {
+    switch (actionType) {
+      case 'SEEDING':
+        return Icons.spa_outlined;
+      case 'FERTILIZING':
+        return Icons.science_outlined;
+      case 'WATERING':
+        return Icons.water_drop_outlined;
+      case 'PEST_CONTROL':
+        return Icons.shield_outlined;
+      case 'HARVESTING':
+        return Icons.agriculture_outlined;
+      case 'PACKAGING':
+        return Icons.inventory_2_outlined;
+      case 'SHIPPING':
+        return Icons.local_shipping_outlined;
+      default:
+        return Icons.timeline_rounded;
     }
   }
 }
@@ -1126,7 +1261,9 @@ class _BatchDropdown extends StatelessWidget {
         : null;
 
     return DropdownButtonFormField<String>(
+      key: ValueKey(currentValue),
       initialValue: currentValue,
+      isExpanded: true,
       decoration: const InputDecoration(
         labelText: 'Lô nông sản',
         prefixIcon: Icon(Icons.inventory_2_outlined),
@@ -1135,7 +1272,10 @@ class _BatchDropdown extends StatelessWidget {
           .map(
             (batch) => DropdownMenuItem(
               value: batch.batchId,
-              child: Text('${batch.productName} (${batch.batchId})'),
+              child: Text(
+                '${batch.productName} (${batch.batchCode.isNotEmpty ? batch.batchCode : batch.batchId})',
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           )
           .toList(),
@@ -1146,40 +1286,6 @@ class _BatchDropdown extends StatelessWidget {
         }
         return null;
       },
-    );
-  }
-}
-
-class _DraftPill extends StatelessWidget {
-  const _DraftPill({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.24),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: AppColors.muted),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: const TextStyle(
-              color: AppColors.ink,
-              fontWeight: FontWeight.w700,
-              fontSize: 12,
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

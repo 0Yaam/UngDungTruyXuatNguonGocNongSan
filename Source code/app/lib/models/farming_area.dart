@@ -1,3 +1,5 @@
+import 'package:app/utils/trace_formatters.dart';
+
 class FarmingAreaCoordinates {
   final double lat;
   final double lng;
@@ -76,6 +78,7 @@ class FarmingAreaCertification {
   final String? issuingAuthority;
   final DateTime? expiryDate;
   final String? scope;
+  final String? documentUrl;
 
   const FarmingAreaCertification({
     this.id,
@@ -86,9 +89,14 @@ class FarmingAreaCertification {
     this.issuingAuthority,
     this.expiryDate,
     this.scope,
+    this.documentUrl,
   });
 
-  bool get isValid => status == 'valid';
+  String get effectiveStatus => effectiveCertificationStatus(status, expiryDate);
+
+  bool get isValid => effectiveStatus == 'valid';
+
+  String get statusLabel => certificationStatusLabel(effectiveStatus);
 
   factory FarmingAreaCertification.fromJson(Map<String, dynamic> json) {
     return FarmingAreaCertification(
@@ -102,6 +110,7 @@ class FarmingAreaCertification {
           ? DateTime.tryParse(json['expiry_date'].toString())
           : null,
       scope: json['scope'] as String?,
+      documentUrl: json['document_url']?.toString(),
     );
   }
 
@@ -123,6 +132,8 @@ class FarmingAreaCertification {
         return expiryDate?.toIso8601String();
       case 'scope':
         return scope;
+      case 'document_url':
+        return documentUrl;
       default:
         return null;
     }
@@ -134,6 +145,7 @@ class FarmingArea {
   final String name;
   final String address;
   final double? areaSize;
+  final String status;
   final FarmingAreaCoordinates? coordinates;
   final FarmingAreaOwner? owner;
   final List<FarmingAreaCertification> certifications;
@@ -143,6 +155,7 @@ class FarmingArea {
     required this.name,
     required this.address,
     this.areaSize,
+    this.status = 'active',
     this.coordinates,
     this.owner,
     this.certifications = const [],
@@ -158,6 +171,7 @@ class FarmingArea {
       name: json['name'] as String? ?? '',
       address: json['address'] as String? ?? '',
       areaSize: _toDouble(json['area_size']),
+      status: json['status']?.toString() ?? 'active',
       coordinates: coordinatesJson is Map<String, dynamic>
           ? _tryParseCoordinates(coordinatesJson)
           : null,
@@ -183,6 +197,8 @@ class FarmingArea {
         return address;
       case 'area_size':
         return areaSize;
+      case 'status':
+        return status;
       case 'coordinates':
         return coordinates;
       case 'owner':

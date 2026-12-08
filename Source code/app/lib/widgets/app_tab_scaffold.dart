@@ -1,7 +1,6 @@
-import 'dart:ui';
-
 import 'package:app/core/router.dart';
 import 'package:app/core/theme.dart';
+import 'package:app/providers/providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -13,7 +12,7 @@ class AppTabScaffold extends StatelessWidget {
   });
 
   final Widget child;
-  final AppTab selectedTab;
+  final AppTab? selectedTab;
 
   @override
   Widget build(BuildContext context) {
@@ -24,92 +23,100 @@ class AppTabScaffold extends StatelessWidget {
   }
 }
 
-enum AppTab { journal, scanner, quality, farmingArea, disease, trash, account }
+enum AppTab { home, scanner, journal, notifications, account }
 
 class AppBottomTabBar extends ConsumerWidget {
   const AppBottomTabBar({super.key, required this.selectedTab});
 
-  final AppTab selectedTab;
+  final AppTab? selectedTab;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final auth = ref.watch(authStateProvider);
+    final isAuthenticated = auth != null;
+    final role = (auth?['user']?['role'] ?? auth?['role'] ?? '')
+        .toString()
+        .toLowerCase();
+    final isConsumer = !isAuthenticated || role == 'consumer';
+    final unreadCount = isAuthenticated
+        ? ref.watch(unreadNotificationCountProvider).maybeWhen(
+              data: (count) => count,
+              orElse: () => 0,
+            )
+        : 0;
+
     final tabs = [
       _AppTabItemData(
-        tab: AppTab.journal,
-        icon: Icons.home_outlined,
-        label: 'Trang chủ',
-        color: const Color(0xFF2F8F4D),
-        route: AppRouter.farmer,
+        tab: AppTab.home,
+        icon: isConsumer ? Icons.search_rounded : Icons.home_outlined,
+        activeIcon: isConsumer ? Icons.search_rounded : Icons.home_rounded,
+        label: isConsumer ? 'Tra cứu' : 'Trang chủ',
+        route: isConsumer ? AppRouter.timeline : AppRouter.farmer,
       ),
-      _AppTabItemData(
+      const _AppTabItemData(
         tab: AppTab.scanner,
-        icon: Icons.inventory_2_outlined,
-        label: 'Lô của tôi',
-        color: const Color(0xFF2F8F4D),
-        route: AppRouter.farmer,
+        icon: Icons.qr_code_scanner_rounded,
+        activeIcon: Icons.qr_code_scanner_rounded,
+        label: 'Quét QR',
+        route: AppRouter.scanner,
       ),
-      _AppTabItemData(
-        tab: AppTab.quality,
-        icon: Icons.description_outlined,
-        label: 'Nhật ký',
-        color: const Color(0xFF2F8F4D),
-        route: AppRouter.addEvent,
-      ),
-      _AppTabItemData(
-        tab: AppTab.farmingArea,
-        icon: Icons.notifications_none_rounded,
-        label: 'Thông báo',
-        color: const Color(0xFF2F8F4D),
-        route: AppRouter.notifications,
-        badge: 3,
-      ),
+      if (!isConsumer)
+        const _AppTabItemData(
+          tab: AppTab.journal,
+          icon: Icons.edit_note_outlined,
+          activeIcon: Icons.edit_note_rounded,
+          label: 'Nhật ký',
+          route: AppRouter.addEvent,
+        ),
+      if (isAuthenticated)
+        _AppTabItemData(
+          tab: AppTab.notifications,
+          icon: Icons.notifications_none_rounded,
+          activeIcon: Icons.notifications_rounded,
+          label: 'Thông báo',
+          route: AppRouter.notifications,
+          badge: unreadCount,
+        ),
       _AppTabItemData(
         tab: AppTab.account,
-        icon: Icons.person_outline_rounded,
-        label: 'Tài khoản',
-        color: const Color(0xFF2F8F4D),
-        route: AppRouter.account,
+        icon: isAuthenticated
+            ? Icons.person_outline_rounded
+            : Icons.login_rounded,
+        activeIcon: isAuthenticated
+            ? Icons.person_rounded
+            : Icons.login_rounded,
+        label: isAuthenticated ? 'Tài khoản' : 'Đăng nhập',
+        route: isAuthenticated ? AppRouter.account : AppRouter.login,
       ),
     ];
 
-    return SafeArea(
-      top: false,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          boxShadow: [
-            BoxShadow(
-              color: AppColors.forest.withValues(alpha: 0.14),
-              blurRadius: 24,
-              offset: const Offset(0, -8),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(10, 5, 10, 10),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.92),
-                border: Border(
-                  top: BorderSide(color: Colors.white.withValues(alpha: 0.84)),
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        border: Border(top: BorderSide(color: AppColors.border)),
+        boxShadow: [
+          BoxShadow(
+            color: Color(0x0E123222),
+            blurRadius: 12,
+            offset: Offset(0, -3),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+          child: Row(
+            children: [
+              for (final tab in tabs)
+                Expanded(
+                  child: _AppBottomTabItem(
+                    item: tab,
+                    selected: tab.tab == selectedTab,
+                    onTap: () => _openTab(context, tab),
+                  ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  for (final tab in tabs)
-                    Expanded(
-                      child: _AppBottomTabItem(
-                        item: tab,
-                        selected: tab.tab == selectedTab,
-                        onTap: () => _openTab(context, tab),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -118,7 +125,11 @@ class AppBottomTabBar extends ConsumerWidget {
 
   void _openTab(BuildContext context, _AppTabItemData item) {
     if (item.tab == selectedTab) return;
-    Navigator.pushReplacementNamed(context, item.route);
+    if (item.tab == AppTab.scanner || item.route == AppRouter.login) {
+      Navigator.pushNamed(context, item.route);
+    } else {
+      Navigator.pushNamedAndRemoveUntil(context, item.route, (_) => false);
+    }
   }
 }
 
@@ -126,16 +137,16 @@ class _AppTabItemData {
   const _AppTabItemData({
     required this.tab,
     required this.icon,
+    required this.activeIcon,
     required this.label,
-    required this.color,
     required this.route,
     this.badge = 0,
   });
 
   final AppTab tab;
   final IconData icon;
+  final IconData activeIcon;
   final String label;
-  final Color color;
   final String route;
   final int badge;
 }
@@ -153,62 +164,71 @@ class _AppBottomTabItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final foreground = selected ? item.color : AppColors.muted;
-    final labelWeight = selected ? FontWeight.w900 : FontWeight.w700;
+    final foreground = selected ? AppColors.pine : AppColors.muted;
 
     return Semantics(
       button: true,
       selected: selected,
-      label: item.label,
+      excludeSemantics: true,
+      label: item.badge > 0
+          ? '${item.label}, ${item.badge} chưa đọc'
+          : item.label,
+      onTap: onTap,
       child: Tooltip(
         message: item.label,
         child: Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
           child: InkWell(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(14),
             onTap: onTap,
-            child: SizedBox(
-              height: 68,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     curve: Curves.easeOut,
-                    width: selected ? 44 : 0,
-                    height: 3,
+                    width: 48,
+                    height: 30,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: selected ? item.color : Colors.transparent,
+                      color: selected ? AppColors.moss : Colors.transparent,
                       borderRadius: BorderRadius.circular(999),
                     ),
-                  ),
-                  const SizedBox(height: 7),
-                  SizedBox(
-                    width: 38,
-                    height: 30,
                     child: Stack(
                       clipBehavior: Clip.none,
                       alignment: Alignment.center,
                       children: [
-                        Icon(item.icon, color: foreground, size: 25),
+                        Icon(
+                          selected ? item.activeIcon : item.icon,
+                          color: foreground,
+                          size: 22,
+                        ),
                         if (item.badge > 0)
                           Positioned(
-                            right: -4,
-                            top: -5,
+                            right: -8,
+                            top: -4,
                             child: Container(
-                              width: 19,
-                              height: 19,
+                              constraints: const BoxConstraints(
+                                minWidth: 18,
+                                minHeight: 18,
+                              ),
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
                               alignment: Alignment.center,
                               decoration: const BoxDecoration(
-                                color: Color(0xFFFF4B4B),
-                                shape: BoxShape.circle,
+                                color: AppColors.danger,
+                                shape: BoxShape.rectangle,
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(999),
+                                ),
                               ),
                               child: Text(
                                 item.badge > 9 ? '9+' : '${item.badge}',
                                 style: const TextStyle(
                                   color: Colors.white,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w900,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
                                   height: 1,
                                 ),
                               ),
@@ -218,20 +238,17 @@ class _AppBottomTabItem extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 3),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        item.label,
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: foreground,
-                          fontSize: 10,
-                          fontWeight: labelWeight,
-                          height: 1.0,
-                        ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      item.label,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: foreground,
+                        fontSize: 11.5,
+                        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                        height: 1.15,
                       ),
                     ),
                   ),

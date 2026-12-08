@@ -41,6 +41,15 @@ class _LiveStreamEmbedState extends State<LiveStreamEmbed> {
       )
       ..setAttribute('allowfullscreen', 'true');
 
+    final parsed = Uri.tryParse(url);
+    final scheme = parsed?.scheme.toLowerCase() ?? '';
+    if (parsed == null || (scheme != 'http' && scheme != 'https') || parsed.host.isEmpty) {
+      iframe.setAttribute('sandbox', '');
+      iframe.srcdoc =
+          '<!doctype html><html><body style="margin:0;display:grid;place-items:center;height:100vh;background:#141e18;color:#d6e4dc;font:14px sans-serif">Liên kết luồng phát không hợp lệ.</body></html>';
+      return iframe;
+    }
+
     final youtubeId = _youtubeVideoId(url);
     if (youtubeId != null) {
       iframe.src =
@@ -90,25 +99,41 @@ class _LiveStreamEmbedState extends State<LiveStreamEmbed> {
   String? _youtubeVideoId(String value) {
     final uri = Uri.tryParse(value);
     if (uri == null) return null;
-    final host = uri.host.toLowerCase().replaceFirst('www.', '');
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
 
+    String? candidate;
     if (host == 'youtu.be' && uri.pathSegments.isNotEmpty) {
-      return uri.pathSegments.first;
+      candidate = uri.pathSegments.first;
+    } else if (host == 'youtube.com' ||
+        host.endsWith('.youtube.com') ||
+        host == 'youtube-nocookie.com' ||
+        host.endsWith('.youtube-nocookie.com')) {
+      final queryId = uri.queryParameters['v'];
+      if (queryId != null && queryId.isNotEmpty) {
+        candidate = queryId;
+      } else {
+        const prefixes = {'embed', 'live', 'shorts'};
+        if (uri.pathSegments.length >= 2 &&
+            prefixes.contains(uri.pathSegments[0])) {
+          candidate = uri.pathSegments[1];
+        }
+      }
     }
-    if (!host.endsWith('youtube.com')) return null;
-
-    final queryId = uri.queryParameters['v'];
-    if (queryId != null && queryId.isNotEmpty) return queryId;
-    const prefixes = {'embed', 'live', 'shorts'};
-    if (uri.pathSegments.length >= 2 && prefixes.contains(uri.pathSegments[0])) {
-      return uri.pathSegments[1];
+    if (candidate != null && RegExp(r'^[\w-]{11}$').hasMatch(candidate)) {
+      return candidate;
     }
     return null;
   }
 
   String? _vimeoVideoId(String value) {
     final uri = Uri.tryParse(value);
-    if (uri == null || !uri.host.toLowerCase().contains('vimeo.com')) {
+    if (uri == null) return null;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    final host = uri.host.toLowerCase();
+    if (host != 'vimeo.com' && !host.endsWith('.vimeo.com')) {
       return null;
     }
     for (final segment in uri.pathSegments.reversed) {

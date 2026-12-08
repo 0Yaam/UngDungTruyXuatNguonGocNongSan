@@ -1,13 +1,11 @@
-// ignore_for_file: unused_element, unused_element_parameter, unnecessary_underscores
-
-import 'package:app/core/api_client.dart';
 import 'package:app/core/router.dart';
 import 'package:app/core/theme.dart';
 import 'package:app/models/batch.dart';
 import 'package:app/providers/providers.dart';
+import 'package:app/utils/trace_formatters.dart';
 import 'package:app/widgets/liquid_glass.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 class FarmerDashboardScreen extends ConsumerStatefulWidget {
@@ -20,124 +18,322 @@ class FarmerDashboardScreen extends ConsumerStatefulWidget {
 
 class _FarmerDashboardScreenState extends ConsumerState<FarmerDashboardScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _batchListKey = GlobalKey();
   String _searchQuery = '';
+  String _statusFilter = 'active'; // active | completed | warning | all
+  bool _scrolledPastHero = false;
+
+  void _scrollToBatchList() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final targetContext = _batchListKey.currentContext;
+      if (!mounted || targetContext == null) return;
+      Scrollable.ensureVisible(
+        targetContext,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+        alignment: 0.06,
+      );
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    final passed = _scrollController.hasClients && _scrollController.offset > 130;
+    if (passed != _scrolledPastHero) {
+      setState(() => _scrolledPastHero = passed);
+    }
+  }
 
   @override
   void dispose() {
+    _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  bool _isWarningBatch(Batch batch) {
+    if (batch.status == 'recalled') return true;
+    if (batch.status != 'active' || batch.initialQuantity <= 0) {
+      return false;
+    }
+    return batch.currentQuantity / batch.initialQuantity < 0.25;
+  }
+
+  List<_UnitInventorySummary> _computeInventorySummary(
+    List<Batch> activeBatches,
+  ) {
+    if (activeBatches.isEmpty) return const [];
+    final totalsByUnit = <String, ({double quantity, int count})>{};
+    for (final batch in activeBatches) {
+      final unit = batch.unit.trim().isEmpty ? 'kg' : batch.unit.trim();
+      final prev = totalsByUnit[unit];
+      totalsByUnit[unit] = (
+        quantity: (prev?.quantity ?? 0) + batch.currentQuantity,
+        count: (prev?.count ?? 0) + 1,
+      );
+    }
+    final summary = totalsByUnit.entries
+        .map(
+          (entry) => _UnitInventorySummary(
+            unit: entry.key,
+            quantity: entry.value.quantity,
+            batchCount: entry.value.count,
+          ),
+        )
+        .toList()
+      ..sort((a, b) {
+        final cmp = b.quantity.compareTo(a.quantity);
+        return cmp != 0 ? cmp : a.unit.compareTo(b.unit);
+      });
+    return summary;
+  }
+
+  void _showInventoryBreakdown(List<_UnitInventorySummary> summary) {
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.inputBorder,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Tổng tồn theo đơn vị',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 2),
+              const Text(
+                'Thống kê tồn kho hiện tại của các lô đang theo dõi.',
+                style: TextStyle(color: AppColors.muted, fontSize: 13),
+              ),
+              const SizedBox(height: 14),
+              for (var i = 0; i < summary.length; i++) ...[
+                if (i > 0) const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${summary[i].batchCount} lô (${summary[i].unit})',
+                          style: const TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        _formatCompactQuantity(
+                          summary[i].quantity,
+                          summary[i].unit,
+                        ),
+                        style: const TextStyle(
+                          color: AppColors.pine,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () {
+                    Navigator.pop(sheetContext);
+                    setState(() => _statusFilter = 'all');
+                    _scrollToBatchList();
+                  },
+                  child: const Text('Xem tất cả lô'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final batchesAsync = ref.watch(batchListProvider);
     final authData = ref.watch(authStateProvider);
-    final role = (authData?['user']?['role'] ?? authData?['role'] ?? '')
+    final userMap = authData?['user'] is Map<String, dynamic>
+        ? authData!['user'] as Map<String, dynamic>
+        : authData;
+    final role = (userMap?['role'] ?? authData?['role'] ?? '')
         .toString()
         .toLowerCase();
+    final rawName =
+        (userMap?['name'] ??
+                [userMap?['first_name'], userMap?['last_name']]
+                    .whereType<Object>()
+                    .join(' '))
+            .toString()
+            .trim();
+    final userName = rawName.isEmpty ? 'Người dùng AgriTrace' : rawName;
+    final userRole = _roleLabel(role);
     final canUseDiseaseDetection = const {
       'admin',
       'manager',
       'farmer',
     }.contains(role);
+    final isPrivileged = role == 'admin' || role == 'manager';
+    final canViewTrash = isPrivileged;
+    final canDeleteProduct = role == 'admin';
 
-    return GlassPageBackground(
-      child: SafeArea(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: _scrolledPastHero ? kLightSystemOverlay : kDarkSystemOverlay,
+      child: ColoredBox(
+        color: AppColors.canvas,
         child: batchesAsync.when(
           loading: () => _DashboardLoading(
-            userName: 'Nguyễn Văn An',
-            roleLabel: _roleLabel(role),
-            location: 'Cái Bè, Tiền Giang',
+            userName: userName,
+            roleLabel: userRole,
+            location: (userMap?['address'] ?? '').toString().trim().isNotEmpty
+                ? userMap!['address'].toString().trim()
+                : 'Đang tải vùng sản xuất...',
             controller: _searchController,
             onChanged: (value) => setState(() => _searchQuery = value),
             onScan: () => Navigator.pushNamed(context, AppRouter.scanner),
             canUseDiseaseDetection: canUseDiseaseDetection,
+            canViewTrash: canViewTrash,
           ),
-          error: (error, _) => _ErrorState(
-            message: 'Không tải được danh sách lô nông sản.\n$error',
-            onRetry: () => ref.invalidate(batchListProvider),
+          error: (error, _) => SafeArea(
+            child: _ErrorState(
+              message:
+                  'Không tải được danh sách lô nông sản.\n${_friendlyError(error)}',
+              onRetry: () => ref.invalidate(batchListProvider),
+            ),
           ),
           data: (batches) {
             final normalizedQuery = _searchQuery.trim().toLowerCase();
             final activeBatches = batches
                 .where(
                   (batch) =>
-                      batch.status != 'completed' && batch.currentQuantity > 0,
+                      batch.status != 'completed' &&
+                      batch.status != 'recalled' &&
+                      batch.currentQuantity > 0,
                 )
                 .toList();
+            final closedBatches = batches
+                .where(
+                  (batch) =>
+                      batch.status == 'completed' ||
+                      batch.status == 'recalled' ||
+                      batch.currentQuantity <= 0,
+                )
+                .toList();
+            final warningBatches = batches.where(_isWarningBatch).toList();
+
+            final effectiveFilter =
+                _statusFilter == 'warning' && warningBatches.isEmpty
+                    ? 'active'
+                    : _statusFilter;
+
+            final statusScopedBatches = switch (effectiveFilter) {
+              'active' => activeBatches,
+              'completed' => closedBatches,
+              'warning' => warningBatches,
+              _ => batches,
+            };
+
             final displayedBatches = normalizedQuery.isEmpty
-                ? activeBatches
-                : activeBatches.where((batch) {
+                ? statusScopedBatches
+                : statusScopedBatches.where((batch) {
                     final haystack = [
                       batch.batchId,
+                      batch.batchCode,
                       batch.productName,
                       batch.productType,
                       batch.origin,
+                      productStatusLabel(batch.status),
                       batch.status,
                     ].join(' ').toLowerCase();
                     return haystack.contains(normalizedQuery);
                   }).toList();
 
-            final inventoryTotal = activeBatches.fold<double>(
+            final inventorySummary = _computeInventorySummary(activeBatches);
+            final inventoryDisplay = inventorySummary.isEmpty
+                ? '0'
+                : _formatCompactQuantity(
+                    inventorySummary.first.quantity,
+                    inventorySummary.first.unit,
+                  );
+            final inventoryLabel = inventorySummary.length > 1
+                ? 'Tổng tồn\n(+${inventorySummary.length - 1} đv)'
+                : 'Tổng tồn';
+            final totalJournalCount = batches.fold<int>(
               0,
-              (sum, batch) => sum + batch.currentQuantity,
+              (sum, batch) => sum + batch.events.length,
             );
-            final newJournalCount = activeBatches
-                .expand((batch) => batch.events)
-                .where(
-                  (event) =>
-                      DateTime.now().difference(event.createdAt).inDays <= 7,
-                )
-                .length;
-            final warningCount = activeBatches.where((batch) {
-              if (batch.status == 'recalled') return true;
-              if (batch.initialQuantity <= 0) return false;
-              return batch.currentQuantity / batch.initialQuantity < 0.25;
-            }).length;
-            final canDeleteProduct = role == 'admin';
-            final userMap = authData?['user'] is Map<String, dynamic>
-                ? authData!['user'] as Map<String, dynamic>
-                : authData;
-            final userName =
-                (userMap?['name'] ??
-                        [
-                          userMap?['first_name'],
-                          userMap?['last_name'],
-                        ].whereType<Object>().join(' ') ??
-                        'Nguyễn Văn An')
-                    .toString()
-                    .trim();
-            final userRole = _roleLabel(role);
-            final location = activeBatches
+            final location = batches
                 .map((batch) => batch.origin)
                 .firstWhere(
                   (origin) => origin.trim().isNotEmpty,
-                  orElse: () => 'Cái Bè, Tiền Giang',
+                  orElse: () {
+                    final addr = (userMap?['address'] ?? '').toString().trim();
+                    return addr.isEmpty ? 'Chưa cập nhật địa chỉ' : addr;
+                  },
                 );
 
-            return RefreshIndicator(
-              onRefresh: () async => ref.invalidate(batchListProvider),
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.fromLTRB(0, 0, 0, 104),
-                children: [
+            final topInset = MediaQuery.paddingOf(context).top;
+            return Stack(
+              children: [
+                RefreshIndicator(
+                  edgeOffset: topInset,
+                  onRefresh: () async {
+                    ref.invalidate(unreadNotificationCountProvider);
+                    ref.invalidate(batchListProvider);
+                    try {
+                      await ref.read(batchListProvider.future);
+                    } catch (_) {}
+                  },
+                  child: ListView(
+                    controller: _scrollController,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.only(bottom: 28),
+                    children: [
                   _DashboardHero(
-                    userName: userName.isEmpty ? 'Nguyễn Văn An' : userName,
+                    userName: userName,
                     roleLabel: userRole,
                     location: location,
-                    warningCount: warningCount,
-                    onLogout: () {
-                      final container = ProviderScope.containerOf(context);
-                      Navigator.pushNamedAndRemoveUntil(
-                        context,
-                        AppRouter.home,
-                        (_) => false,
-                      );
-                      Future.microtask(() {
-                        container.read(authStateProvider.notifier).state = null;
-                        ApiClient.instance.setToken(null);
-                      });
-                    },
                     controller: _searchController,
                     onChanged: (value) => setState(() => _searchQuery = value),
                     onClear: _searchQuery.trim().isEmpty
@@ -150,145 +346,231 @@ class _FarmerDashboardScreenState extends ConsumerState<FarmerDashboardScreen> {
                         Navigator.pushNamed(context, AppRouter.scanner),
                   ),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: _TodayOverviewCard(
-                      batchCount: batches.length,
-                      inventoryTotal: inventoryTotal,
-                      newJournalCount: newJournalCount,
-                      warningCount: warningCount,
+                      batchCount: activeBatches.length,
+                      inventoryDisplay: inventoryDisplay,
+                      inventoryLabel: inventoryLabel,
+                      journalCount: totalJournalCount,
+                      warningCount: warningBatches.length,
+                      onActiveTap: () {
+                        setState(() => _statusFilter = 'active');
+                        _scrollToBatchList();
+                      },
+                      onInventoryTap: inventorySummary.length > 1
+                          ? () => _showInventoryBreakdown(inventorySummary)
+                          : () {
+                              setState(() => _statusFilter = 'all');
+                              _scrollToBatchList();
+                            },
+                      onJournalTap: () => Navigator.pushNamedAndRemoveUntil(
+                        context,
+                        AppRouter.addEvent,
+                        (_) => false,
+                      ),
+                      onWarningTap: warningBatches.isEmpty
+                          ? null
+                          : () {
+                              setState(() => _statusFilter = 'warning');
+                              _scrollToBatchList();
+                            },
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 18),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(
                       'Thao tác nhanh',
                       style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w900,
                         color: AppColors.forest,
-                        fontSize: 18,
                       ),
                     ),
                   ),
                   const SizedBox(height: 10),
                   Padding(
-                    padding: const EdgeInsets.only(left: 18),
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: _QuickActionsGrid(
                       actions: _buildQuickActions(
                         context,
-                        onInventoryTap: () => ref.invalidate(batchListProvider),
                         includeDiseaseDetection: canUseDiseaseDetection,
+                        includeTrash: canViewTrash,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 20),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    key: _batchListKey,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
                       children: [
                         Expanded(
                           child: Text(
-                            'Lô nông sản của tôi',
+                            isPrivileged
+                                ? 'Danh sách lô nông sản'
+                                : 'Lô nông sản của tôi',
                             style: Theme.of(context).textTheme.titleLarge
-                                ?.copyWith(
-                                  fontWeight: FontWeight.w900,
-                                  color: AppColors.forest,
-                                  fontSize: 18,
-                                ),
+                                ?.copyWith(color: AppColors.forest),
                           ),
                         ),
-                        TextButton.icon(
-                          onPressed: () => ref.invalidate(batchListProvider),
-                          label: const Text('Xem tất cả'),
-                          icon: const Icon(Icons.chevron_right_rounded),
+                        Text(
+                          '${displayedBatches.length} lô',
+                          style: const TextStyle(
+                            color: AppColors.muted,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          label: Text('Đang theo dõi (${activeBatches.length})'),
+                          selected: effectiveFilter == 'active',
+                          onSelected: (_) =>
+                              setState(() => _statusFilter = 'active'),
+                        ),
+                        ChoiceChip(
+                          label: Text(
+                            'Hoàn tất / Đã đóng (${closedBatches.length})',
+                          ),
+                          selected: effectiveFilter == 'completed',
+                          onSelected: (_) =>
+                              setState(() => _statusFilter = 'completed'),
+                        ),
+                        if (warningBatches.isNotEmpty)
+                          ChoiceChip(
+                            label: Text('Cảnh báo (${warningBatches.length})'),
+                            selected: effectiveFilter == 'warning',
+                            onSelected: (_) =>
+                                setState(() => _statusFilter = 'warning'),
+                          ),
+                        ChoiceChip(
+                          label: Text('Tất cả (${batches.length})'),
+                          selected: effectiveFilter == 'all',
+                          onSelected: (_) =>
+                              setState(() => _statusFilter = 'all'),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 12),
                   if (batches.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 18),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: GlassPanel(
-                        child: Text(
-                          'Chưa có lô nào để hiển thị. Hãy tạo trước vài lô mẫu để thuận tiện thao tác khi demo.',
+                        child: Column(
+                          children: [
+                            const GlassIconCapsule(
+                              icon: Icons.inventory_2_outlined,
+                              color: AppColors.pine,
+                              size: 52,
+                            ),
+                            const SizedBox(height: 12),
+                            const Text(
+                              'Chưa có lô nông sản nào',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 16,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Tạo lô đầu tiên để sinh mã QR và bắt đầu ghi nhật ký truy xuất.',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 14),
+                            FilledButton.icon(
+                              onPressed: () => Navigator.pushNamed(
+                                context,
+                                AppRouter.createProduct,
+                              ),
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('Tạo lô mới'),
+                            ),
+                          ],
                         ),
                       ),
                     )
                   else if (displayedBatches.isEmpty)
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: GlassPanel(
-                        child: Text(
-                          'Không tìm thấy lô phù hợp với từ khóa "${_searchQuery.trim()}".',
+                        child: Column(
+                          children: [
+                            Text(
+                              normalizedQuery.isEmpty
+                                  ? 'Không có lô nông sản nào ở trạng thái đang chọn.'
+                                  : 'Không tìm thấy lô phù hợp với "${_searchQuery.trim()}".',
+                              textAlign: TextAlign.center,
+                            ),
+                            if (normalizedQuery.isNotEmpty ||
+                                effectiveFilter != 'all') ...[
+                              const SizedBox(height: 10),
+                              TextButton(
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() {
+                                    _searchQuery = '';
+                                    _statusFilter = 'all';
+                                  });
+                                },
+                                child: const Text('Xem tất cả lô'),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     )
                   else
                     ...displayedBatches.map(
                       (batch) => Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: _BatchCard(
                           batch: batch,
                           allBatches: batches,
                           canDelete: canDeleteProduct,
+                          isPrivileged: role == 'admin' || role == 'manager',
                         ),
                       ),
                     ),
                 ],
               ),
+                ),
+                if (_scrolledPastHero && topInset > 0)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: topInset + 8,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              AppColors.canvas,
+                              AppColors.canvas,
+                              AppColors.canvas.withValues(alpha: 0),
+                            ],
+                            stops: const [0, 0.78, 1],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             );
           },
         ),
-      ),
-    );
-  }
-}
-
-class _MetricTile extends StatelessWidget {
-  const _MetricTile({
-    required this.value,
-    required this.label,
-    required this.icon,
-  });
-
-  final String value;
-  final String label;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 146,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.2),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: Colors.white, size: 18),
-          const SizedBox(height: 8),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w800,
-              color: Colors.white,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            label,
-            style: const TextStyle(
-              color: Color(0xFFEAF8EE),
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -303,6 +585,7 @@ class _DashboardLoading extends StatelessWidget {
     required this.onChanged,
     required this.onScan,
     required this.canUseDiseaseDetection,
+    required this.canViewTrash,
   });
 
   final String userName;
@@ -312,130 +595,57 @@ class _DashboardLoading extends StatelessWidget {
   final ValueChanged<String> onChanged;
   final VoidCallback onScan;
   final bool canUseDiseaseDetection;
+  final bool canViewTrash;
 
   @override
   Widget build(BuildContext context) {
     return ListView(
       physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(0, 0, 0, 104),
+      padding: const EdgeInsets.only(bottom: 28),
       children: [
         _DashboardHero(
           userName: userName,
           roleLabel: roleLabel,
           location: location,
-          warningCount: 0,
-          onLogout: () => Navigator.pushNamedAndRemoveUntil(
-            context,
-            AppRouter.home,
-            (_) => false,
-          ),
           controller: controller,
           onChanged: onChanged,
           onScan: onScan,
         ),
         const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 18),
+          padding: EdgeInsets.symmetric(horizontal: 16),
           child: GlassPanel(
-            radius: 18,
-            padding: EdgeInsets.all(20),
-            colors: [Colors.white, Color(0xFFF8FBF6)],
-            child: Center(child: CircularProgressIndicator()),
+            padding: EdgeInsets.symmetric(vertical: 28, horizontal: 16),
+            child: Column(
+              children: [
+                CircularProgressIndicator(),
+                SizedBox(height: 12),
+                Text('Đang tải dữ liệu nông trại...'),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 18),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
             'Thao tác nhanh',
             style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w900,
               color: AppColors.forest,
-              fontSize: 18,
             ),
           ),
         ),
         const SizedBox(height: 10),
         Padding(
-          padding: const EdgeInsets.only(left: 18),
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: _QuickActionsGrid(
             actions: _buildQuickActions(
               context,
-              onInventoryTap: () {},
               includeDiseaseDetection: canUseDiseaseDetection,
+              includeTrash: canViewTrash,
             ),
           ),
         ),
       ],
-    );
-  }
-}
-
-class _QuickActionCard extends StatelessWidget {
-  const _QuickActionCard({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.accentColor,
-    required this.tag,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Color accentColor;
-  final String tag;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(26),
-      onTap: onTap,
-      child: GlassPanel(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: accentColor.withValues(alpha: 0.14),
-                border: Border.all(color: accentColor.withValues(alpha: 0.28)),
-              ),
-              child: Icon(icon, color: accentColor),
-            ),
-            const SizedBox(height: 18),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                tag,
-                style: TextStyle(
-                  color: accentColor,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              title,
-              style: const TextStyle(
-                color: AppColors.ink,
-                fontWeight: FontWeight.w800,
-                fontSize: 16,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(subtitle),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -445,11 +655,13 @@ class _BatchCard extends ConsumerWidget {
     required this.batch,
     required this.allBatches,
     required this.canDelete,
+    required this.isPrivileged,
   });
 
   final Batch batch;
   final List<Batch> allBatches;
   final bool canDelete;
+  final bool isPrivileged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -466,170 +678,184 @@ class _BatchCard extends ConsumerWidget {
     final camerasRoute = '${AppRouter.cameras}?batchId=${batch.batchId}';
     final cameraCount = batch.liveCameras.length;
     final imageUrl = batch.imageUrls.isEmpty ? '' : batch.imageUrls.first;
-    final batchCode = _displayBatchCode(
-      batch.batchCode.isEmpty ? batch.batchId : batch.batchCode,
-    );
+    final batchCode = batch.batchCode.isNotEmpty
+        ? batch.batchCode
+        : _displayBatchCode(batch.batchId);
     final typeLabel = batch.productType.isEmpty
         ? 'Lô nông sản'
         : batch.productType;
     final harvestDate = latestHarvestEvent == null
         ? ''
-        : 'Thu hoạch: ${_formatShortDate(latestHarvestEvent.createdAt)}';
+        : 'Thu hoạch ${_formatShortDate(latestHarvestEvent.createdAt)}';
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 560;
-        final imageWidth = compact ? 104.0 : 160.0;
-        final imageHeight = compact ? 82.0 : 112.0;
-
-        return Container(
+    return Material(
+      color: AppColors.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.pushNamed(context, timelineRoute),
+        onLongPress: () => _showBatchActions(
+          context,
+          ref,
+          timelineRoute,
+          addEventRoute,
+          camerasRoute,
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: [
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.border),
+            boxShadow: const [
               BoxShadow(
-                color: AppColors.forest.withValues(alpha: 0.1),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
+                color: Color(0x0A123222),
+                blurRadius: 10,
+                offset: Offset(0, 3),
               ),
             ],
-            border: Border.all(color: const Color(0xFFECEFEA)),
           ),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => Navigator.pushNamed(context, timelineRoute),
-              onLongPress: () => _showBatchActions(
-                context,
-                ref,
-                timelineRoute,
-                addEventRoute,
-                camerasRoute,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  children: [
-                    _ProductThumb(
-                      imageUrl: imageUrl,
-                      label: typeLabel,
-                      width: imageWidth,
-                      height: imageHeight,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            batch.productName,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _ProductThumb(
+                    imageUrl: imageUrl,
+                    label: typeLabel,
+                    width: 76,
+                    height: 76,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                batch.productName,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppColors.ink,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _CompactStatusPill(status: batch.status),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.moss,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            batchCode,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: AppColors.ink,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
+                              color: AppColors.pine,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
+                        ),
+                        if (batch.origin.isNotEmpty) ...[
                           const SizedBox(height: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.moss.withValues(alpha: 0.82),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Text(
-                              batchCode,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: AppColors.pine,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w900,
+                          _ProductMetaLine(
+                            icon: Icons.place_outlined,
+                            text: batch.origin,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Divider(height: 1),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Text(
+                              'Tồn kho: ',
+                              style: TextStyle(
+                                color: AppColors.muted,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 5),
-                          if (batch.origin.isNotEmpty)
-                            _ProductMetaLine(
-                              icon: Icons.place_outlined,
-                              text: batch.origin,
+                            Flexible(
+                              child: Text(
+                                '${_formatQuantity(batch.currentQuantity)} ${batch.unit}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppColors.pine,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
                             ),
-                          if (harvestDate.isNotEmpty)
-                            _ProductMetaLine(
-                              icon: Icons.calendar_today_outlined,
-                              text: harvestDate,
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    SizedBox(
-                      width: compact ? 96 : 138,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _CompactStatusPill(status: batch.status),
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Tồn kho',
-                            style: TextStyle(
+                          ],
+                        ),
+                        if (harvestDate.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            harvestDate,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
                               color: AppColors.muted,
                               fontSize: 12,
-                              fontWeight: FontWeight.w700,
+                              fontWeight: FontWeight.w500,
                             ),
-                          ),
-                          const SizedBox(height: 4),
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              '${_formatQuantity(batch.currentQuantity)} ${batch.unit}',
-                              style: TextStyle(
-                                color: AppColors.pine,
-                                fontSize: compact ? 19 : 22,
-                                fontWeight: FontWeight.w900,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (cameraCount > 0)
-                                _TinyIconButton(
-                                  icon: Icons.videocam_rounded,
-                                  onTap: () => Navigator.pushNamed(
-                                    context,
-                                    camerasRoute,
-                                  ),
-                                ),
-                              _TinyIconButton(
-                                icon: Icons.more_horiz_rounded,
-                                onTap: () => _showBatchActions(
-                                  context,
-                                  ref,
-                                  timelineRoute,
-                                  addEventRoute,
-                                  camerasRoute,
-                                ),
-                              ),
-                            ],
                           ),
                         ],
-                      ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  if (cameraCount > 0)
+                    _TinyIconButton(
+                      icon: Icons.videocam_rounded,
+                      tooltip: 'Quản lý camera',
+                      onTap: () => Navigator.pushNamed(context, camerasRoute),
+                    ),
+                  _TinyIconButton(
+                    icon: Icons.more_horiz_rounded,
+                    tooltip: 'Tùy chọn lô',
+                    onTap: () => _showBatchActions(
+                      context,
+                      ref,
+                      timelineRoute,
+                      addEventRoute,
+                      camerasRoute,
+                    ),
+                  ),
+                ],
               ),
-            ),
+            ],
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
@@ -642,54 +868,62 @@ class _BatchCard extends ConsumerWidget {
   ) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: Colors.transparent,
+      useSafeArea: true,
       isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
         child: ConstrainedBox(
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.82,
           ),
-          child: GlassPanel(
-            radius: 28,
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
-            colors: [
-              Colors.white.withValues(alpha: 0.96),
-              const Color(0xFFEAF6E7),
-            ],
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 42,
-                    height: 5,
-                    margin: const EdgeInsets.only(bottom: 8),
-                    decoration: BoxDecoration(
-                      color: AppColors.muted.withValues(alpha: 0.22),
-                      borderRadius: BorderRadius.circular(999),
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: AppColors.inputBorder,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
                   ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+                    child: Text(
+                      batch.productName,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  const SizedBox(height: 6),
                   _BatchSheetAction(
                     icon: Icons.timeline_rounded,
                     label: 'Mở timeline',
                     onTap: () {
-                      Navigator.pop(context);
+                      Navigator.pop(sheetContext);
                       Navigator.pushNamed(context, timelineRoute);
                     },
                   ),
-                  _BatchSheetAction(
-                    icon: Icons.add_circle_outline_rounded,
-                    label: 'Thêm nhật ký',
-                    onTap: () {
-                      Navigator.pop(context);
-                      Navigator.pushNamed(context, addEventRoute);
-                    },
-                  ),
+                  if (batch.status != 'completed' && batch.status != 'recalled')
+                    _BatchSheetAction(
+                      icon: Icons.add_circle_outline_rounded,
+                      label: 'Thêm nhật ký',
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        Navigator.pushNamed(context, addEventRoute);
+                      },
+                    ),
                   _BatchSheetAction(
                     icon: Icons.edit_outlined,
                     label: 'Sửa thông tin lô',
                     onTap: () {
-                      Navigator.pop(context);
+                      Navigator.pop(sheetContext);
                       Navigator.pushNamed(
                         context,
                         AppRouter.editProduct,
@@ -698,28 +932,29 @@ class _BatchCard extends ConsumerWidget {
                     },
                   ),
                   _BatchSheetAction(
-                    icon: Icons.videocam_rounded,
+                    icon: Icons.videocam_outlined,
                     label: 'Quản lý camera',
                     onTap: () {
-                      Navigator.pop(context);
+                      Navigator.pop(sheetContext);
                       Navigator.pushNamed(context, camerasRoute);
                     },
                   ),
-                  _BatchSheetAction(
-                    icon: Icons.account_tree_outlined,
-                    label: 'Tách, gộp, thu hồi',
-                    onTap: () {
-                      Navigator.pop(context);
-                      _showBatchWorkflowSheet(context, ref);
-                    },
-                  ),
+                  if (batch.status != 'recalled')
+                    _BatchSheetAction(
+                      icon: Icons.account_tree_outlined,
+                      label: 'Tách, gộp, thu hồi',
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        _showBatchWorkflowSheet(context, ref);
+                      },
+                    ),
                   if (canDelete)
                     _BatchSheetAction(
                       icon: Icons.delete_outline_rounded,
                       label: 'Xóa lô',
                       color: AppColors.danger,
                       onTap: () {
-                        Navigator.pop(context);
+                        Navigator.pop(sheetContext);
                         _confirmDelete(context, ref);
                       },
                     ),
@@ -733,42 +968,39 @@ class _BatchCard extends ConsumerWidget {
   }
 
   Future<void> _runWorkflow(
-    BuildContext context,
+    BuildContext parentContext,
+    BuildContext sheetContext,
     WidgetRef ref,
     Future<void> Function() action,
     String successMessage,
   ) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final navigator = Navigator.of(context);
-    try {
-      await action();
-      ref.invalidate(batchListProvider);
-      if (navigator.canPop()) navigator.pop();
+    final messenger = ScaffoldMessenger.of(parentContext);
+    await action();
+    ref.invalidate(batchListProvider);
+    ref.invalidate(batchTimelineProvider(batch.batchId));
+    ref.invalidate(fullTraceProvider(batch.batchId));
+    if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
+      Navigator.of(sheetContext).pop();
+    }
+    if (parentContext.mounted) {
       messenger.showSnackBar(SnackBar(content: Text(successMessage)));
-    } catch (error) {
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(_friendlyError(error)),
-          backgroundColor: AppColors.danger,
-        ),
-      );
     }
   }
 
   void _showBatchWorkflowSheet(BuildContext context, WidgetRef ref) {
     showModalBottomSheet(
       context: context,
+      useSafeArea: true,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _WorkflowSheet(
+      builder: (sheetContext) => _WorkflowSheet(
         batch: batch,
         allBatches: allBatches,
+        isPrivileged: isPrivileged,
         onSplit: (quantity, childName, note) => _runWorkflow(
           context,
+          sheetContext,
           ref,
-          () => ref
-              .read(batchServiceProvider)
-              .splitProduct(
+          () => ref.read(batchServiceProvider).splitProduct(
                 productId: batch.id,
                 quantity: quantity,
                 childName: childName,
@@ -779,10 +1011,9 @@ class _BatchCard extends ConsumerWidget {
         onMerge: (targetBatch, targetSourceQuantity, targetName, note) =>
             _runWorkflow(
               context,
+              sheetContext,
               ref,
-              () => ref
-                  .read(batchServiceProvider)
-                  .mergeProducts(
+              () => ref.read(batchServiceProvider).mergeProducts(
                     targetProductId: batch.id,
                     sourceProductId: targetBatch.id,
                     sourceQuantity: targetSourceQuantity,
@@ -793,16 +1024,23 @@ class _BatchCard extends ConsumerWidget {
             ),
         onStatusChange: (status, reason, note) => _runWorkflow(
           context,
+          sheetContext,
           ref,
-          () => ref
-              .read(batchServiceProvider)
-              .updateProductStatus(
-                productId: batch.id,
-                status: status,
-                reason: reason,
-                note: note,
-              ),
-          'Đã chuyển trạng thái lô.',
+          () => status == 'recalled'
+              ? ref.read(batchServiceProvider).recallProduct(
+                    productId: batch.id,
+                    reason: reason,
+                    note: note,
+                  )
+              : ref.read(batchServiceProvider).updateProductStatus(
+                    productId: batch.id,
+                    status: status,
+                    reason: reason,
+                    note: note,
+                  ),
+          status == 'recalled'
+              ? 'Đã phát lệnh thu hồi lô.'
+              : 'Đã chuyển trạng thái lô.',
         ),
       ),
     );
@@ -813,9 +1051,9 @@ class _BatchCard extends ConsumerWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Xóa lô?'),
+        title: const Text('Chuyển lô vào thùng rác?'),
         content: Text(
-          'Lô "${batch.productName}" sẽ được chuyển vào thùng rác. Bạn có thể khôi phục lại nếu cần.',
+          'Lô "${batch.productName}" sẽ được lưu trữ trong thùng rác. Bạn có thể khôi phục lại khi cần.',
         ),
         actions: [
           TextButton(
@@ -842,33 +1080,10 @@ class _BatchCard extends ConsumerWidget {
     } catch (error) {
       messenger.showSnackBar(
         SnackBar(
-          content: Text(error.toString()),
+          content: Text(_friendlyError(error)),
           backgroundColor: AppColors.danger,
         ),
       );
-    }
-  }
-
-  String _labelForAction(String actionType) {
-    switch (actionType) {
-      case 'SEEDING':
-        return 'Gieo hạt';
-      case 'FERTILIZING':
-        return 'Bón phân';
-      case 'WATERING':
-        return 'Tưới nước';
-      case 'PEST_CONTROL':
-        return 'Chăm sóc / Kiểm soát sâu bệnh';
-      case 'HARVESTING':
-        return 'Thu hoạch';
-      case 'PACKAGING':
-        return 'Đóng gói';
-      case 'SHIPPING':
-        return 'Vận chuyển';
-      case 'STATUS_UPDATE':
-        return 'Chuyển trạng thái';
-      default:
-        return actionType;
     }
   }
 }
@@ -879,7 +1094,7 @@ String _friendlyError(Object error) {
     return message.substring('Exception: '.length);
   }
   if (message.startsWith('DioException')) {
-    return 'Không thể xử lý yêu cầu. Vui lòng kiểm tra lại dữ liệu.';
+    return 'Không thể xử lý yêu cầu. Vui lòng kiểm tra lại kết nối hoặc dữ liệu.';
   }
   return message;
 }
@@ -899,132 +1114,146 @@ String _roleLabel(String role) {
   }
 }
 
-class _DashboardHeader extends StatelessWidget {
+class _DashboardHeader extends ConsumerWidget {
   const _DashboardHeader({
     required this.userName,
     required this.roleLabel,
     required this.location,
-    required this.warningCount,
-    required this.onLogout,
   });
 
   final String userName;
   final String roleLabel;
   final String location;
-  final int warningCount;
-  final VoidCallback onLogout;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final unreadCount = ref.watch(unreadNotificationCountProvider).maybeWhen(
+      data: (count) => count,
+      orElse: () => 0,
+    );
     return Container(
-      padding: const EdgeInsets.fromLTRB(18, 26, 18, 58),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF063D21), Color(0xFF0B713B)],
+          colors: [Color(0xFF0E3F24), Color(0xFF176035), Color(0xFF1F7A3E)],
         ),
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(32)),
-        image: DecorationImage(
-          image: const NetworkImage(
-            'https://images.unsplash.com/photo-1500382017468-9049fed747ef?auto=format&fit=crop&w=1200&q=70',
-          ),
-          fit: BoxFit.cover,
-          opacity: 0.16,
-          alignment: Alignment.bottomCenter,
-        ),
+        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Xin chào',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 46),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      userName,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 27,
-                        height: 1.05,
-                        fontWeight: FontWeight.w900,
+                    const Text(
+                      'Xin chào,',
+                      style: TextStyle(
+                        color: Color(0xFFD6EEDD),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(9),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          userName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 22,
+                            height: 1.12,
+                            fontWeight: FontWeight.w900,
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        roleLabel,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            roleLabel,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.location_on_outlined,
+                          color: Color(0xFFD6EEDD),
+                          size: 15,
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            location,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFEAF7EE),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.location_on_rounded,
-                      color: Colors.white,
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        location,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
+              ),
+              const SizedBox(width: 8),
+              _HeaderIconButton(
+                icon: Icons.notifications_none_rounded,
+                badge: unreadCount,
+                onTap: () => Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  AppRouter.notifications,
+                  (_) => false,
                 ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 6),
+              _AvatarButton(
+                initials: _initials(userName),
+                onTap: () => Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  AppRouter.account,
+                  (_) => false,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 10),
-          _HeaderIconButton(
-            icon: Icons.notifications_none_rounded,
-            badge: warningCount == 0 ? 3 : warningCount,
-            onTap: () => Navigator.pushNamed(context, AppRouter.notifications),
-          ),
-          const SizedBox(width: 10),
-          _AvatarButton(onTap: onLogout),
-        ],
+        ),
       ),
     );
   }
+}
+
+String _initials(String name) {
+  final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return 'A';
+  if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+  return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
 }
 
 class _DashboardHero extends StatelessWidget {
@@ -1032,8 +1261,6 @@ class _DashboardHero extends StatelessWidget {
     required this.userName,
     required this.roleLabel,
     required this.location,
-    required this.warningCount,
-    required this.onLogout,
     required this.controller,
     required this.onChanged,
     required this.onScan,
@@ -1043,8 +1270,6 @@ class _DashboardHero extends StatelessWidget {
   final String userName;
   final String roleLabel;
   final String location;
-  final int warningCount;
-  final VoidCallback onLogout;
   final TextEditingController controller;
   final ValueChanged<String> onChanged;
   final VoidCallback onScan;
@@ -1052,29 +1277,18 @@ class _DashboardHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 254,
-      width: double.infinity,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned(
-            left: 0,
-            top: 0,
-            right: 0,
-            height: 202,
-            child: _DashboardHeader(
-              userName: userName,
-              roleLabel: roleLabel,
-              location: location,
-              warningCount: warningCount,
-              onLogout: onLogout,
-            ),
-          ),
-          Positioned(
-            left: 18,
-            right: 18,
-            bottom: 8,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _DashboardHeader(
+          userName: userName,
+          roleLabel: roleLabel,
+          location: location,
+        ),
+        Transform.translate(
+          offset: const Offset(0, -26),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
             child: _SearchScanBar(
               controller: controller,
               onChanged: onChanged,
@@ -1082,8 +1296,8 @@ class _DashboardHero extends StatelessWidget {
               onScan: onScan,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -1101,71 +1315,93 @@ class _HeaderIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
+    return Semantics(
+      button: true,
+      excludeSemantics: true,
+      label: badge > 0 ? 'Thông báo, $badge chưa đọc' : 'Thông báo',
       onTap: onTap,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: Colors.transparent,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, color: Colors.white, size: 30),
-          ),
-          if (badge > 0)
-            Positioned(
-              right: -4,
-              top: -6,
-              child: Container(
-                width: 24,
-                height: 24,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFFF4B4B),
-                  shape: BoxShape.circle,
-                ),
-                child: Text(
-                  badge > 9 ? '9+' : '$badge',
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w900,
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.14),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                Icon(icon, color: Colors.white, size: 23),
+                if (badge > 0)
+                  Positioned(
+                    right: 4,
+                    top: 4,
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 18,
+                        minHeight: 18,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                        color: AppColors.danger,
+                        borderRadius: BorderRadius.all(Radius.circular(999)),
+                      ),
+                      child: Text(
+                        badge > 9 ? '9+' : '$badge',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-              ),
+              ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _AvatarButton extends StatelessWidget {
-  const _AvatarButton({required this.onTap});
+  const _AvatarButton({required this.initials, required this.onTap});
 
+  final String initials;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
+    return Semantics(
+      button: true,
+      excludeSemantics: true,
+      label: 'Mở tài khoản',
       onTap: onTap,
-      child: Container(
-        width: 54,
-        height: 54,
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: Colors.white.withValues(alpha: 0.85),
-        ),
-        child: const CircleAvatar(
-          backgroundColor: Color(0xFFE4F4DF),
-          backgroundImage: NetworkImage(
-            'https://images.unsplash.com/photo-1607346256330-dee7af15f7c5?auto=format&fit=crop&w=240&q=80',
+      child: Material(
+        color: Colors.white,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Container(
+            width: 44,
+            height: 44,
+            padding: const EdgeInsets.all(2),
+            child: CircleAvatar(
+              backgroundColor: AppColors.moss,
+              child: Text(
+                initials,
+                style: const TextStyle(
+                  color: AppColors.forest,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -1189,46 +1425,55 @@ class _SearchScanBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      height: 58,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
+      height: 52,
+      padding: const EdgeInsets.only(left: 14, right: 4),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-        boxShadow: [
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+        boxShadow: const [
           BoxShadow(
-            color: AppColors.forest.withValues(alpha: 0.13),
-            blurRadius: 20,
-            offset: const Offset(0, 10),
+            color: Color(0x16123222),
+            blurRadius: 16,
+            offset: Offset(0, 6),
           ),
         ],
       ),
       child: Row(
         children: [
-          const Icon(Icons.search_rounded, color: Color(0xFF102820), size: 30),
-          const SizedBox(width: 12),
+          const Icon(Icons.search_rounded, color: AppColors.muted, size: 22),
+          const SizedBox(width: 10),
           Expanded(
             child: TextField(
               controller: controller,
               onChanged: onChanged,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              textInputAction: TextInputAction.search,
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.ink,
+              ),
               decoration: const InputDecoration(
                 hintText: 'Tìm lô, mã lô, loại nông sản...',
                 hintStyle: TextStyle(
-                  color: Color(0xFF6E6E6E),
-                  fontSize: 15,
+                  color: AppColors.muted,
+                  fontSize: 14,
                   fontWeight: FontWeight.w500,
                 ),
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
+                contentPadding: EdgeInsets.zero,
+                isDense: true,
                 filled: false,
               ),
             ),
           ),
           if (onClear != null)
             IconButton(
+              tooltip: 'Xóa từ khóa',
               onPressed: onClear,
-              icon: const Icon(Icons.close_rounded),
+              icon: const Icon(Icons.close_rounded, size: 20),
             ),
           IconButton(
             tooltip: 'Quét QR',
@@ -1236,7 +1481,7 @@ class _SearchScanBar extends StatelessWidget {
             icon: const Icon(
               Icons.qr_code_scanner_rounded,
               color: AppColors.pine,
-              size: 27,
+              size: 24,
             ),
           ),
         ],
@@ -1245,102 +1490,102 @@ class _SearchScanBar extends StatelessWidget {
   }
 }
 
+class _UnitInventorySummary {
+  const _UnitInventorySummary({
+    required this.unit,
+    required this.quantity,
+    required this.batchCount,
+  });
+
+  final String unit;
+  final double quantity;
+  final int batchCount;
+}
+
 class _TodayOverviewCard extends StatelessWidget {
   const _TodayOverviewCard({
     required this.batchCount,
-    required this.inventoryTotal,
-    required this.newJournalCount,
+    required this.inventoryDisplay,
+    required this.inventoryLabel,
+    required this.journalCount,
     required this.warningCount,
+    required this.onActiveTap,
+    required this.onInventoryTap,
+    required this.onJournalTap,
+    this.onWarningTap,
   });
 
   final int batchCount;
-  final double inventoryTotal;
-  final int newJournalCount;
+  final String inventoryDisplay;
+  final String inventoryLabel;
+  final int journalCount;
   final int warningCount;
+  final VoidCallback onActiveTap;
+  final VoidCallback onInventoryTap;
+  final VoidCallback onJournalTap;
+  final VoidCallback? onWarningTap;
 
   @override
   Widget build(BuildContext context) {
     return GlassPanel(
-      radius: 18,
-      blur: 10,
-      padding: const EdgeInsets.fromLTRB(18, 17, 18, 19),
-      colors: [
-        Colors.white.withValues(alpha: 0.99),
-        Colors.white.withValues(alpha: 0.97),
-      ],
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Tổng quan hôm nay',
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    color: AppColors.forest,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              'Tổng quan vận hành',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: AppColors.forest,
+                fontWeight: FontWeight.w800,
               ),
-              const Icon(Icons.chevron_right_rounded, size: 26),
-            ],
+            ),
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 12),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: _OverviewMetric(
                   icon: Icons.eco_outlined,
                   value: '$batchCount',
-                  label: 'Lô đang theo dõi',
+                  label: 'Đang theo dõi',
                   color: AppColors.pine,
+                  onTap: onActiveTap,
                 ),
               ),
-              const _OverviewDivider(),
               Expanded(
                 child: _OverviewMetric(
                   icon: Icons.inventory_2_outlined,
-                  value: _formatCompactKg(inventoryTotal),
-                  label: 'Tồn kho',
-                  color: const Color(0xFFE7A321),
+                  value: inventoryDisplay,
+                  label: inventoryLabel,
+                  color: AppColors.warning,
+                  onTap: onInventoryTap,
                 ),
               ),
-              const _OverviewDivider(),
               Expanded(
                 child: _OverviewMetric(
                   icon: Icons.assignment_turned_in_outlined,
-                  value: '$newJournalCount',
-                  label: 'Nhật ký mới',
-                  color: AppColors.pine,
+                  value: '$journalCount',
+                  label: 'Nhật ký',
+                  color: const Color(0xFF0369A1),
+                  onTap: onJournalTap,
                 ),
               ),
-              const _OverviewDivider(),
               Expanded(
                 child: _OverviewMetric(
                   icon: Icons.warning_amber_rounded,
                   value: '$warningCount',
                   label: 'Cảnh báo',
-                  color: const Color(0xFFF17D18),
+                  color: warningCount > 0 ? AppColors.danger : AppColors.muted,
+                  onTap: onWarningTap,
                 ),
               ),
             ],
           ),
         ],
       ),
-    );
-  }
-}
-
-class _OverviewDivider extends StatelessWidget {
-  const _OverviewDivider();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 1,
-      height: 66,
-      margin: const EdgeInsets.symmetric(horizontal: 8),
-      color: const Color(0xFFE6E6E6),
     );
   }
 }
@@ -1351,100 +1596,64 @@ class _OverviewMetric extends StatelessWidget {
     required this.value,
     required this.label,
     required this.color,
+    this.onTap,
   });
 
   final IconData icon;
   final String value;
   final String label;
   final Color color;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Container(
-          width: 50,
-          height: 50,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: color.withValues(alpha: 0.13),
-          ),
-          child: Icon(icon, color: color, size: 26),
-        ),
-        const SizedBox(height: 10),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            value,
-            style: const TextStyle(
-              color: AppColors.forest,
-              fontSize: 22,
-              fontWeight: FontWeight.w900,
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, color: color, size: 20),
             ),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: AppColors.muted,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _QuickActionTile extends StatelessWidget {
-  const _QuickActionTile({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.width = 118,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: width,
-      child: Material(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(13),
-        shadowColor: AppColors.forest.withValues(alpha: 0.18),
-        elevation: 3,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(13),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, color: AppColors.pine, size: 35),
-                const SizedBox(height: 11),
-                Text(
-                  label,
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 24,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: AppColors.ink,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: AppColors.muted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1465,52 +1674,34 @@ class _QuickActionData {
 
 List<_QuickActionData> _buildQuickActions(
   BuildContext context, {
-  required VoidCallback onInventoryTap,
   required bool includeDiseaseDetection,
+  required bool includeTrash,
 }) {
   return [
     _QuickActionData(
-      icon: Icons.add_circle_outline_rounded,
+      icon: Icons.add_box_outlined,
       label: 'Tạo lô',
       onTap: () => Navigator.pushNamed(context, AppRouter.createProduct),
     ),
     _QuickActionData(
-      icon: Icons.qr_code_scanner_rounded,
-      label: 'Quét QR',
-      onTap: () => Navigator.pushNamed(context, AppRouter.scanner),
-    ),
-    _QuickActionData(
-      icon: Icons.edit_note_rounded,
-      label: 'Nhật ký',
-      onTap: () => Navigator.pushNamed(context, AppRouter.addEvent),
-    ),
-    _QuickActionData(
-      icon: Icons.inventory_2_outlined,
-      label: 'Tồn kho',
-      onTap: onInventoryTap,
-    ),
-    _QuickActionData(
       icon: Icons.landscape_outlined,
       label: 'Vùng trồng',
-      onTap: () =>
-          Navigator.pushNamed(context, '${AppRouter.management}?tab=1'),
+      onTap: () => Navigator.pushNamed(context, '${AppRouter.management}?tab=1'),
     ),
     _QuickActionData(
       icon: Icons.science_outlined,
       label: 'Kiểm nghiệm',
-      onTap: () =>
-          Navigator.pushNamed(context, '${AppRouter.management}?tab=0'),
+      onTap: () => Navigator.pushNamed(context, '${AppRouter.management}?tab=0'),
     ),
     _QuickActionData(
-      icon: Icons.verified_outlined,
+      icon: Icons.workspace_premium_outlined,
       label: 'Chứng nhận',
-      onTap: () =>
-          Navigator.pushNamed(context, '${AppRouter.management}?tab=2'),
+      onTap: () => Navigator.pushNamed(context, '${AppRouter.management}?tab=2'),
     ),
     _QuickActionData(
       icon: Icons.videocam_outlined,
       label: 'Camera',
-      onTap: () => Navigator.pushNamed(context, AppRouter.farmer),
+      onTap: () => Navigator.pushNamed(context, AppRouter.cameras),
     ),
     if (includeDiseaseDetection)
       _QuickActionData(
@@ -1518,10 +1709,16 @@ List<_QuickActionData> _buildQuickActions(
         label: 'Bệnh cây',
         onTap: () => Navigator.pushNamed(context, AppRouter.diseaseDetection),
       ),
+    if (includeTrash)
+      _QuickActionData(
+        icon: Icons.delete_outline_rounded,
+        label: 'Thùng rác',
+        onTap: () => Navigator.pushNamed(context, AppRouter.productTrash),
+      ),
     _QuickActionData(
-      icon: Icons.delete_outline_rounded,
-      label: 'Thùng rác',
-      onTap: () => Navigator.pushNamed(context, AppRouter.productTrash),
+      icon: Icons.phone_android_rounded,
+      label: 'Phát camera',
+      onTap: () => Navigator.pushNamed(context, AppRouter.phoneCamera),
     ),
   ];
 }
@@ -1535,53 +1732,74 @@ class _QuickActionsGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final gap = constraints.maxWidth >= 700 ? 20.0 : 10.0;
-        final itemWidth = constraints.maxWidth >= 700
-            ? (constraints.maxWidth - gap * 4) / 5
-            : constraints.maxWidth >= 520
-            ? 128.0
-            : 104.0;
+        final columns = constraints.maxWidth >= 600 ? 4 : 4;
+        const gap = 8.0;
+        final itemWidth = (constraints.maxWidth - gap * (columns - 1)) / columns;
 
-        return SizedBox(
-          height: 106,
-          child: ScrollConfiguration(
-            behavior: const _DragScrollBehavior(),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              clipBehavior: Clip.none,
-              physics: const BouncingScrollPhysics(),
-              padding: const EdgeInsets.only(right: 20),
-              child: Row(
-                children: [
-                  for (var index = 0; index < actions.length; index++) ...[
-                    _QuickActionTile(
-                      icon: actions[index].icon,
-                      label: actions[index].label,
-                      onTap: actions[index].onTap,
-                      width: itemWidth,
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: actions
+              .map(
+                (action) => SizedBox(
+                  width: itemWidth,
+                  child: Material(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: action.onTap,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: AppColors.moss,
+                                borderRadius: BorderRadius.circular(11),
+                              ),
+                              child: Icon(
+                                action.icon,
+                                color: AppColors.pine,
+                                size: 21,
+                              ),
+                            ),
+                            const SizedBox(height: 7),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                action.label,
+                                maxLines: 1,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: AppColors.ink,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    if (index != actions.length - 1) SizedBox(width: gap),
-                  ],
-                ],
-              ),
-            ),
-          ),
+                  ),
+                ),
+              )
+              .toList(),
         );
       },
     );
   }
-}
-
-class _DragScrollBehavior extends MaterialScrollBehavior {
-  const _DragScrollBehavior();
-
-  @override
-  Set<PointerDeviceKind> get dragDevices => {
-    PointerDeviceKind.touch,
-    PointerDeviceKind.mouse,
-    PointerDeviceKind.trackpad,
-    PointerDeviceKind.stylus,
-  };
 }
 
 class _ProductImageFallback extends StatelessWidget {
@@ -1592,64 +1810,22 @@ class _ProductImageFallback extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF2A7F45), Color(0xFFF0D58D)],
-        ),
-      ),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.image_outlined, color: Colors.white, size: 36),
-            const SizedBox(height: 8),
-            Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HeroChip extends StatelessWidget {
-  const _HeroChip({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      constraints: const BoxConstraints(maxWidth: 210),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.18),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.26)),
-      ),
-      child: Row(
+      color: AppColors.moss,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(6),
+      child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: Colors.white),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
-              ),
+          const Icon(Icons.eco_rounded, color: AppColors.pine, size: 26),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.forest,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
@@ -1658,131 +1834,7 @@ class _HeroChip extends StatelessWidget {
   }
 }
 
-class _InventorySnapshot extends StatelessWidget {
-  const _InventorySnapshot({
-    required this.currentQuantity,
-    required this.initialQuantity,
-    required this.unit,
-    required this.percent,
-  });
-
-  final double currentQuantity;
-  final double initialQuantity;
-  final String unit;
-  final double percent;
-
-  @override
-  Widget build(BuildContext context) {
-    final percentLabel = (percent * 100).round();
-    final barColor = percentLabel < 25
-        ? const Color(0xFFEAA739)
-        : AppColors.pine;
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.52)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _QuantityLabel(
-                  label: 'Tồn hiện tại',
-                  value: '${_formatQuantity(currentQuantity)} $unit',
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: _QuantityLabel(
-                  label: 'Ban đầu',
-                  value: '${_formatQuantity(initialQuantity)} $unit',
-                  alignEnd: true,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    minHeight: 9,
-                    value: percent,
-                    backgroundColor: Colors.white.withValues(alpha: 0.58),
-                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                '$percentLabel%',
-                style: TextStyle(
-                  color: barColor,
-                  fontWeight: FontWeight.w900,
-                  fontSize: 12,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _QuantityLabel extends StatelessWidget {
-  const _QuantityLabel({
-    required this.label,
-    required this.value,
-    this.alignEnd = false,
-  });
-
-  final String label;
-  final String value;
-  final bool alignEnd;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: alignEnd
-          ? CrossAxisAlignment.end
-          : CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(
-            color: AppColors.muted,
-            fontSize: 11,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: AppColors.ink,
-            fontSize: 15,
-            fontWeight: FontWeight.w900,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-String _formatQuantity(double value) {
-  if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-  return value.toStringAsFixed(2);
-}
+String _formatQuantity(double value) => formatQuantity(value);
 
 String _formatShortDate(DateTime date) {
   final day = date.day.toString().padLeft(2, '0');
@@ -1790,27 +1842,29 @@ String _formatShortDate(DateTime date) {
   return '$day/$month/${date.year}';
 }
 
-String _formatCompactKg(double value) {
-  final rounded = value.round();
-  final text = rounded.toString().replaceAllMapped(
+String _formatCompactQuantity(double value, String unit) {
+  final formatted = formatQuantity(value);
+  final parts = formatted.split('.');
+  final intPart = parts.first.replaceAllMapped(
     RegExp(r'\B(?=(\d{3})+(?!\d))'),
     (_) => '.',
   );
-  return '$text kg';
+  final display = parts.length > 1 ? '$intPart,${parts[1]}' : intPart;
+  return '$display $unit';
 }
 
 String _displayBatchCode(String value) {
   final trimmed = value.trim();
-  if (trimmed.length <= 14) return trimmed;
-  return '${trimmed.substring(0, 12)}...';
+  if (trimmed.length <= 16) return trimmed;
+  return '${trimmed.substring(0, 14)}...';
 }
 
 class _ProductThumb extends StatelessWidget {
   const _ProductThumb({
     required this.imageUrl,
     required this.label,
-    this.width = 118,
-    this.height = 92,
+    this.width = 76,
+    this.height = 76,
   });
 
   final String imageUrl;
@@ -1820,6 +1874,9 @@ class _ProductThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final decodeWidth = (width * MediaQuery.devicePixelRatioOf(context))
+        .round()
+        .clamp(120, 320);
     return ClipRRect(
       borderRadius: BorderRadius.circular(12),
       child: SizedBox(
@@ -1827,11 +1884,25 @@ class _ProductThumb extends StatelessWidget {
         height: height,
         child: imageUrl.isEmpty
             ? _ProductImageFallback(label: label)
-            : Image.network(
-                imageUrl,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) =>
-                    _ProductImageFallback(label: label),
+            : ColoredBox(
+                color: AppColors.moss,
+                child: Image.network(
+                  imageUrl,
+                  fit: BoxFit.cover,
+                  cacheWidth: decodeWidth,
+                  loadingBuilder: (_, child, progress) {
+                    if (progress == null) return child;
+                    return const Center(
+                      child: Icon(
+                        Icons.eco_outlined,
+                        color: AppColors.pine,
+                        size: 24,
+                      ),
+                    );
+                  },
+                  errorBuilder: (_, _, _) =>
+                      _ProductImageFallback(label: label),
+                ),
               ),
       ),
     );
@@ -1845,47 +1916,41 @@ class _CompactStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = switch (status) {
-      'completed' => const Color(0xFF2E956A),
-      'draft' => const Color(0xFFF17D18),
-      'recalled' => AppColors.danger,
-      _ => AppColors.pine,
-    };
-    final label = switch (status) {
-      'completed' => 'Hoàn tất',
-      'draft' => 'Sắp thu hoạch',
-      'recalled' => 'Thu hồi',
-      _ => 'Đang theo dõi',
+    final (bg, fg, label) = switch (status) {
+      'completed' => (
+        const Color(0xFFDCFCE7),
+        const Color(0xFF166534),
+        'Hoàn tất',
+      ),
+      'draft' => (AppColors.warningBg, AppColors.warning, 'Bản nháp'),
+      'recalled' => (AppColors.dangerBg, AppColors.danger, 'Thu hồi'),
+      _ => (AppColors.moss, AppColors.pine, 'Đang theo dõi'),
     };
 
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.centerLeft,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: fg,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
             ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                color: color,
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1899,50 +1964,55 @@ class _ProductMetaLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: 3),
-      child: Row(
-        children: [
-          Icon(icon, size: 14, color: AppColors.muted),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: AppColors.muted,
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-              ),
+    return Row(
+      children: [
+        Icon(icon, size: 14, color: AppColors.muted),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.muted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
 class _TinyIconButton extends StatelessWidget {
-  const _TinyIconButton({required this.icon, required this.onTap});
+  const _TinyIconButton({
+    required this.icon,
+    required this.onTap,
+    required this.tooltip,
+  });
 
   final IconData icon;
   final VoidCallback onTap;
+  final String tooltip;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(left: 6),
-      child: Material(
-        color: AppColors.pine.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(999),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(999),
-          onTap: onTap,
-          child: SizedBox(
-            width: 34,
-            height: 34,
-            child: Icon(icon, color: AppColors.pine, size: 19),
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: AppColors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(icon, color: AppColors.pine, size: 21),
+            ),
           ),
         ),
       ),
@@ -1968,10 +2038,10 @@ class _BatchSheetAction extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
           child: Row(
             children: [
               Container(
@@ -1979,9 +2049,9 @@ class _BatchSheetAction extends StatelessWidget {
                 height: 38,
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(13),
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(icon, color: color, size: 21),
+                child: Icon(icon, color: color, size: 20),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1990,7 +2060,7 @@ class _BatchSheetAction extends StatelessWidget {
                   style: TextStyle(
                     color: color == AppColors.danger ? color : AppColors.ink,
                     fontSize: 15,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
@@ -2003,257 +2073,11 @@ class _BatchSheetAction extends StatelessWidget {
   }
 }
 
-class _InlineInfoChip extends StatelessWidget {
-  const _InlineInfoChip({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.26),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.42)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: AppColors.muted),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: const TextStyle(
-              color: AppColors.ink,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _BatchNavItemData {
-  const _BatchNavItemData({
-    required this.icon,
-    required this.label,
-    required this.color,
-    required this.onTap,
-    this.badge,
-    this.isPrimary = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-  final String? badge;
-  final bool isPrimary;
-}
-
-class _BatchActionNavBar extends StatelessWidget {
-  const _BatchActionNavBar({required this.items});
-
-  final List<_BatchNavItemData> items;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.34),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.52)),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          const gap = 6.0;
-          final available = constraints.maxWidth - gap * (items.length - 1);
-          final fittedWidth = available / items.length;
-          final itemWidth = fittedWidth.clamp(58.0, 82.0);
-          final needsScroll = fittedWidth < 58;
-          final row = Row(
-            mainAxisSize: needsScroll ? MainAxisSize.min : MainAxisSize.max,
-            children: [
-              for (var index = 0; index < items.length; index++) ...[
-                _BatchActionNavItem(item: items[index], width: itemWidth),
-                if (index != items.length - 1) const SizedBox(width: gap),
-              ],
-            ],
-          );
-
-          if (!needsScroll) return row;
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const BouncingScrollPhysics(),
-            child: row,
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _BatchActionNavItem extends StatelessWidget {
-  const _BatchActionNavItem({required this.item, required this.width});
-
-  final _BatchNavItemData item;
-  final double width;
-
-  @override
-  Widget build(BuildContext context) {
-    final background = item.isPrimary
-        ? item.color
-        : item.color.withValues(
-            alpha: item.color == AppColors.danger ? 0.08 : 0.1,
-          );
-    final foreground = item.isPrimary ? Colors.white : item.color;
-
-    return Material(
-      color: background,
-      borderRadius: BorderRadius.circular(20),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: item.onTap,
-        child: SizedBox(
-          width: width,
-          height: 64,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(item.icon, color: foreground, size: 21),
-                  if (item.badge != null)
-                    Positioned(
-                      right: -13,
-                      top: -9,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: foreground.withValues(
-                            alpha: item.isPrimary ? 0.22 : 0.12,
-                          ),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: foreground.withValues(alpha: 0.22),
-                          ),
-                        ),
-                        child: Text(
-                          item.badge!,
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                item.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: foreground,
-                  fontSize: width < 64 ? 9.5 : 10.5,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LatestEventStrip extends StatelessWidget {
-  const _LatestEventStrip({required this.title, required this.note});
-
-  final String title;
-  final String note;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.5)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: AppColors.pine.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(
-              Icons.update_rounded,
-              color: AppColors.pine,
-              size: 20,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Cập nhật gần nhất',
-                  style: TextStyle(
-                    color: AppColors.muted,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.ink,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 14,
-                  ),
-                ),
-                if (note.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    note,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 class _WorkflowSheet extends StatefulWidget {
   const _WorkflowSheet({
     required this.batch,
     required this.allBatches,
+    required this.isPrivileged,
     required this.onSplit,
     required this.onMerge,
     required this.onStatusChange,
@@ -2261,6 +2085,7 @@ class _WorkflowSheet extends StatefulWidget {
 
   final Batch batch;
   final List<Batch> allBatches;
+  final bool isPrivileged;
   final Future<void> Function(double quantity, String childName, String note)
   onSplit;
   final Future<void> Function(
@@ -2280,6 +2105,7 @@ class _WorkflowSheet extends StatefulWidget {
 class _WorkflowSheetState extends State<_WorkflowSheet> {
   String _mode = 'split';
   bool _submitting = false;
+  String? _formError;
   Batch? _mergeTarget;
   late String _targetStatus;
   final _splitQuantity = TextEditingController();
@@ -2291,20 +2117,32 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
   final _statusReason = TextEditingController();
   final _statusNote = TextEditingController();
 
+  List<Batch> get _mergeCandidates => widget.allBatches
+      .where(
+        (item) =>
+            item.id != widget.batch.id &&
+            item.status == 'active' &&
+            item.currentQuantity > 0 &&
+            item.unit.trim().toLowerCase() ==
+                widget.batch.unit.trim().toLowerCase(),
+      )
+      .toList();
+
   @override
   void initState() {
     super.initState();
-    final candidates = widget.allBatches.where(
-      (item) => item.id != widget.batch.id,
-    );
+    final candidates = _mergeCandidates;
     _mergeTarget = candidates.isEmpty ? null : candidates.first;
     if (_mergeTarget != null) {
-      _mergeTargetSourceQuantity.text = _formatQuantity(
+      _mergeTargetSourceQuantity.text = formatQuantity(
         _mergeTarget!.currentQuantity,
       );
     }
     final options = _nextStatusOptions();
     _targetStatus = options.isEmpty ? widget.batch.status : options.first;
+    if (widget.batch.status != 'active' || widget.batch.currentQuantity <= 0) {
+      _mode = 'status';
+    }
   }
 
   @override
@@ -2322,7 +2160,11 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
 
   Future<void> _submit() async {
     if (_submitting) return;
-    setState(() => _submitting = true);
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _submitting = true;
+      _formError = null;
+    });
     try {
       if (_mode == 'split') {
         final quantity = _parseRequired(_splitQuantity.text, 'Số lượng tách');
@@ -2350,23 +2192,24 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
           _mergeNote.text,
         );
       } else {
-        if (_statusReason.text.trim().isEmpty) {
+        final reason = _statusReason.text.trim();
+        if (reason.isEmpty) {
           throw Exception('Vui lòng nhập lý do chuyển trạng thái');
+        }
+        if (_targetStatus == 'recalled' && reason.length < 5) {
+          throw Exception(
+            'Vui lòng nhập lý do thu hồi rõ ràng (tối thiểu 5 ký tự)',
+          );
         }
         await widget.onStatusChange(
           _targetStatus,
-          _statusReason.text,
+          reason,
           _statusNote.text,
         );
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_friendlyError(error)),
-            backgroundColor: AppColors.danger,
-          ),
-        );
+        setState(() => _formError = _friendlyError(error));
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -2394,7 +2237,7 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
   void _ensureAtMost(double value, double max, String message) {
     if (value - max > 0.000001) {
       throw Exception(
-        '$message. Tối đa: ${_formatQuantity(max)} ${widget.batch.unit}',
+        '$message. Tối đa: ${formatQuantity(max)} ${widget.batch.unit}',
       );
     }
   }
@@ -2404,100 +2247,190 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
     final viewInsets = MediaQuery.viewInsetsOf(context);
     return Padding(
       padding: EdgeInsets.only(bottom: viewInsets.bottom),
-      child: GlassPanel(
-        radius: 30,
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-        colors: [Colors.white.withValues(alpha: 0.94), const Color(0xFFEAF6E7)],
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 44,
-                    height: 5,
-                    decoration: BoxDecoration(
-                      color: AppColors.muted.withValues(alpha: 0.28),
-                      borderRadius: BorderRadius.circular(999),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.inputBorder,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      widget.batch.productName,
+                      style: Theme.of(context).textTheme.titleLarge,
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  widget.batch.productName,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Tồn: ${_formatQuantity(widget.batch.currentQuantity)} ${widget.batch.unit}',
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontWeight: FontWeight.w700,
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: _submitting ? null : () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
                   ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Tồn hiện tại: ${formatQuantity(widget.batch.currentQuantity)} ${widget.batch.unit}',
+                style: const TextStyle(
+                  color: AppColors.muted,
+                  fontWeight: FontWeight.w700,
                 ),
-                const SizedBox(height: 16),
-                SegmentedButton<String>(
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<String>(
                   segments: const [
                     ButtonSegment(
                       value: 'split',
-                      icon: Icon(Icons.call_split_rounded),
+                      icon: Icon(Icons.call_split_rounded, size: 18),
                       label: Text('Tách'),
                     ),
                     ButtonSegment(
                       value: 'merge',
-                      icon: Icon(Icons.merge_type_rounded),
+                      icon: Icon(Icons.merge_type_rounded, size: 18),
                       label: Text('Gộp'),
                     ),
                     ButtonSegment(
                       value: 'status',
-                      icon: Icon(Icons.flag_circle_outlined),
+                      icon: Icon(Icons.flag_circle_outlined, size: 18),
                       label: Text('Trạng thái'),
                     ),
                   ],
                   selected: {_mode},
-                  onSelectionChanged: (value) =>
-                      setState(() => _mode = value.first),
+                  onSelectionChanged: (value) => setState(() {
+                    _mode = value.first;
+                    _formError = null;
+                  }),
                 ),
-                const SizedBox(height: 16),
-                if (_mode == 'split') _buildSplitForm(),
-                if (_mode == 'merge') _buildMergeForm(),
-                if (_mode == 'status') _buildStatusForm(),
-                const SizedBox(height: 18),
-                FilledButton.icon(
-                  onPressed: _submitting ? null : _submit,
+              ),
+              if (_formError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.dangerBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppColors.danger.withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.error_outline_rounded,
+                        color: AppColors.danger,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _formError!,
+                          style: const TextStyle(
+                            color: AppColors.danger,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 14),
+              if (_mode == 'split') _buildSplitForm(),
+              if (_mode == 'merge') _buildMergeForm(),
+              if (_mode == 'status') _buildStatusForm(),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: _mode == 'status' && _targetStatus == 'recalled'
+                      ? FilledButton.styleFrom(backgroundColor: AppColors.danger)
+                      : null,
+                  onPressed: (_submitting || !_canSubmitCurrentMode)
+                      ? null
+                      : _submit,
                   icon: _submitting
                       ? const SizedBox(
                           width: 18,
                           height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
                         )
                       : const Icon(Icons.check_rounded),
                   label: Text(_submitting ? 'Đang xử lý...' : 'Xác nhận'),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
+  bool get _canSubmitCurrentMode {
+    if (_mode == 'split') {
+      return widget.batch.status == 'active' &&
+          widget.batch.currentQuantity > 0;
+    }
+    if (_mode == 'merge') {
+      return widget.batch.status == 'active' &&
+          widget.batch.currentQuantity > 0 &&
+          _mergeCandidates.isNotEmpty;
+    }
+    return _nextStatusOptions().isNotEmpty;
+  }
+
   Widget _buildSplitForm() {
+    if (widget.batch.status == 'draft') {
+      return const Text(
+        'Lô đang ở trạng thái bản nháp. Hãy kích hoạt lô trước khi tách.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
+    if (widget.batch.status == 'completed' ||
+        widget.batch.status == 'recalled') {
+      return const Text(
+        'Không thể tách lô đã hoàn tất hoặc đã thu hồi.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
+    if (widget.batch.currentQuantity <= 0) {
+      return const Text(
+        'Lô đã hết tồn kho nên không thể tách thêm.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
     return Column(
       children: [
         _NumberField(
           controller: _splitQuantity,
-          label: 'Số lượng tách',
+          label: 'Số lượng tách (${widget.batch.unit}) *',
           hint: 'Ví dụ: 25',
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _childName,
           decoration: const InputDecoration(
-            labelText: 'Tên lô con',
+            labelText: 'Tên lô con (tùy chọn)',
             hintText: 'Để trống để hệ thống tự đặt tên',
             prefixIcon: Icon(Icons.inventory_2_outlined),
           ),
@@ -2517,19 +2450,46 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
   }
 
   Widget _buildMergeForm() {
-    final candidates = widget.allBatches
-        .where((item) => item.id != widget.batch.id)
-        .toList();
+    if (widget.batch.status == 'draft') {
+      return const Text(
+        'Lô đang ở trạng thái bản nháp. Hãy kích hoạt lô trước khi gộp.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
+    if (widget.batch.status == 'completed' ||
+        widget.batch.status == 'recalled') {
+      return const Text(
+        'Không thể gộp lô đã hoàn tất hoặc đã thu hồi.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
+    if (widget.batch.currentQuantity <= 0) {
+      return const Text(
+        'Lô đã hết tồn kho nên không thể gộp.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
+      );
+    }
+    final candidates = _mergeCandidates;
+    if (candidates.isEmpty) {
+      return Text(
+        'Chưa có lô khác đang hoạt động cùng đơn vị (${widget.batch.unit}) để gộp.',
+        style: const TextStyle(
+          color: AppColors.muted,
+          fontWeight: FontWeight.w600,
+        ),
+      );
+    }
     return Column(
       children: [
         DropdownButtonFormField<Batch>(
           initialValue: _mergeTarget,
+          isExpanded: true,
           items: candidates
               .map(
                 (item) => DropdownMenuItem(
                   value: item,
                   child: Text(
-                    '${item.productName} - ${_formatQuantity(item.currentQuantity)} ${item.unit}',
+                    '${item.productName} - ${formatQuantity(item.currentQuantity)} ${item.unit}',
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
@@ -2539,7 +2499,7 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
             _mergeTarget = value;
             _mergeTargetSourceQuantity.text = value == null
                 ? ''
-                : _formatQuantity(value.currentQuantity);
+                : formatQuantity(value.currentQuantity);
           }),
           decoration: const InputDecoration(
             labelText: 'Lô sẽ gộp vào lô hiện tại',
@@ -2549,14 +2509,14 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
         const SizedBox(height: 12),
         _NumberField(
           controller: _mergeTargetSourceQuantity,
-          label: 'Số lượng lấy từ lô này',
+          label: 'Số lượng lấy từ lô này (${widget.batch.unit})',
           hint: 'Để trống để gộp toàn bộ tồn',
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _mergeName,
           decoration: const InputDecoration(
-            labelText: 'Tên lô hiện tại sau gộp',
+            labelText: 'Tên lô sau gộp (tùy chọn)',
             hintText: 'Để trống để giữ tên hiện tại',
             prefixIcon: Icon(Icons.label_outline_rounded),
           ),
@@ -2579,8 +2539,8 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
     final options = _nextStatusOptions();
     if (options.isEmpty) {
       return const Text(
-        'Lô đang ở trạng thái cuối. Chỉ quản trị viên mới có thể xử lý trường hợp đặc biệt.',
-        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w700),
+        'Lô đã ở trạng thái cuối nên không thể chuyển trạng thái thêm.',
+        style: TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600),
       );
     }
 
@@ -2589,12 +2549,14 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
     return Column(
       children: [
         DropdownButtonFormField<String>(
+          key: ValueKey(_targetStatus),
           initialValue: _targetStatus,
+          isExpanded: true,
           items: options
               .map(
                 (status) => DropdownMenuItem(
                   value: status,
-                  child: Text(_statusLabel(status)),
+                  child: Text(productStatusLabel(status)),
                 ),
               )
               .toList(),
@@ -2605,13 +2567,33 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
             prefixIcon: Icon(Icons.flag_circle_outlined),
           ),
         ),
+        if (_targetStatus == 'recalled') ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: AppColors.dangerBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Text(
+              'Lưu ý: Thu hồi lô là thao tác không thể hoàn tác. Lô sẽ hiển thị cảnh báo đỏ trên trang truy xuất QR công khai.',
+              style: TextStyle(
+                color: AppColors.danger,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: _statusReason,
           minLines: 2,
           maxLines: 4,
           decoration: const InputDecoration(
-            labelText: 'Lý do chuyển trạng thái',
+            labelText: 'Lý do chuyển trạng thái *',
             prefixIcon: Icon(Icons.fact_check_outlined),
           ),
         ),
@@ -2621,7 +2603,7 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
           minLines: 2,
           maxLines: 4,
           decoration: const InputDecoration(
-            labelText: 'Ghi chú',
+            labelText: 'Ghi chú thêm',
             prefixIcon: Icon(Icons.notes_rounded),
           ),
         ),
@@ -2632,32 +2614,16 @@ class _WorkflowSheetState extends State<_WorkflowSheet> {
   List<String> _nextStatusOptions() {
     switch (widget.batch.status) {
       case 'draft':
-        return const ['active'];
+        return const ['active', 'recalled'];
       case 'active':
-        return const ['completed'];
+        return const ['completed', 'recalled'];
+      case 'completed':
+        return widget.isPrivileged
+            ? const ['active', 'recalled']
+            : const ['recalled'];
       default:
         return const [];
     }
-  }
-
-  String _statusLabel(String status) {
-    switch (status) {
-      case 'draft':
-        return 'Bản nháp';
-      case 'active':
-        return 'Đang theo dõi';
-      case 'completed':
-        return 'Hoàn tất';
-      case 'recalled':
-        return 'Thu hồi';
-      default:
-        return status;
-    }
-  }
-
-  String _formatQuantity(double value) {
-    if (value == value.roundToDouble()) return value.toStringAsFixed(0);
-    return value.toStringAsFixed(2);
   }
 }
 
@@ -2666,66 +2632,21 @@ class _NumberField extends StatelessWidget {
     required this.controller,
     required this.label,
     this.hint,
-    this.onChanged,
   });
 
   final TextEditingController controller;
   final String label;
   final String? hint;
-  final ValueChanged<String>? onChanged;
 
   @override
   Widget build(BuildContext context) {
     return TextField(
       controller: controller,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      onChanged: onChanged,
       decoration: InputDecoration(
         labelText: label,
         hintText: hint,
         prefixIcon: const Icon(Icons.scale_outlined),
-      ),
-    );
-  }
-}
-
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.status});
-
-  final String status;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = switch (status) {
-      'completed' => const Color(0xFF2E956A),
-      'draft' => const Color(0xFFA46A1F),
-      'recalled' => AppColors.danger,
-      _ => AppColors.pine,
-    };
-
-    final label = switch (status) {
-      'completed' => 'HOÀN TẤT',
-      'draft' => 'BẢN NHÁP',
-      'active' => 'ĐANG THEO DÕI',
-      'recalled' => 'THU HỒI',
-      _ => status.toUpperCase(),
-    };
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.18)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: color,
-          fontWeight: FontWeight.w800,
-          fontSize: 11,
-          letterSpacing: 0.4,
-        ),
       ),
     );
   }
@@ -2748,72 +2669,24 @@ class _ErrorState extends StatelessWidget {
             children: [
               const GlassIconCapsule(
                 icon: Icons.cloud_off_rounded,
-                size: 62,
+                size: 56,
                 color: AppColors.danger,
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               Text(
                 message,
                 textAlign: TextAlign.center,
                 style: const TextStyle(height: 1.5),
               ),
               const SizedBox(height: 16),
-              FilledButton(onPressed: onRetry, child: const Text('Thử lại')),
+              FilledButton.icon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Thử lại'),
+              ),
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _NotificationBellButton extends ConsumerWidget {
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final unreadCountAsync = ref.watch(unreadNotificationCountProvider);
-
-    return InkWell(
-      borderRadius: BorderRadius.circular(18),
-      onTap: () => Navigator.pushNamed(context, AppRouter.notifications),
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          const GlassIconCapsule(
-            icon: Icons.notifications_outlined,
-            color: AppColors.ink,
-          ),
-          unreadCountAsync.when(
-            loading: () => const SizedBox.shrink(),
-            error: (error, stackTrace) => const SizedBox.shrink(),
-            data: (count) {
-              if (count == 0) return const SizedBox.shrink();
-              return Positioned(
-                right: -4,
-                top: -4,
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: const BoxDecoration(
-                    color: AppColors.danger,
-                    shape: BoxShape.circle,
-                  ),
-                  constraints: const BoxConstraints(
-                    minWidth: 18,
-                    minHeight: 18,
-                  ),
-                  child: Text(
-                    count > 99 ? '99+' : count.toString(),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
       ),
     );
   }

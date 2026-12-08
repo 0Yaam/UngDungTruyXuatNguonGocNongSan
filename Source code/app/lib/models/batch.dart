@@ -1,4 +1,5 @@
 ﻿import 'package:app/models/live_camera.dart';
+import 'package:app/utils/trace_formatters.dart';
 
 class BatchEvent {
   final String id;
@@ -65,6 +66,7 @@ class Batch {
   final String productType;
   final String productKind;
   final String farmingAreaId;
+  final String farmingAreaName;
   final String origin;
   final String cultivationTime;
   final String description;
@@ -85,6 +87,7 @@ class Batch {
     required this.productType,
     this.productKind = 'Plant',
     this.farmingAreaId = '',
+    this.farmingAreaName = '',
     required this.origin,
     this.cultivationTime = '',
     required this.description,
@@ -107,6 +110,9 @@ class Batch {
       productType: (json['productType'] ?? '').toString(),
       productKind: (json['productKind'] ?? json['type'] ?? 'Plant').toString(),
       farmingAreaId: _idToString(json['farmingAreaId'] ?? json['farming_area']),
+      farmingAreaName: _nameToString(
+        json['farmingAreaName'] ?? json['farming_area'],
+      ),
       origin: (json['origin'] ?? '').toString(),
       cultivationTime:
           (json['cultivationTime'] ?? json['cultivation_time'] ?? '').toString(),
@@ -137,6 +143,15 @@ class Batch {
   static String _idToString(dynamic raw) {
     if (raw is Map<String, dynamic>) return (raw['_id'] ?? raw['id'] ?? '').toString();
     return (raw ?? '').toString();
+  }
+
+  static String _nameToString(dynamic raw) {
+    if (raw is Map<String, dynamic>) return (raw['name'] ?? '').toString();
+    if (raw is String) {
+      final trimmed = raw.trim();
+      return isMongoObjectId(trimmed) ? '' : trimmed;
+    }
+    return '';
   }
 }
 
