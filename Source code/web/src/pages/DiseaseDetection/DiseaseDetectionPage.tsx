@@ -1,6 +1,7 @@
 import React, {
   ChangeEvent,
   FormEvent,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -8,6 +9,7 @@ import React, {
 import { diseaseDetectionApi } from '../../core/api/diseaseDetection.api';
 import { productApi } from '../../core/api/product.api';
 import { useAuth } from '../../core/hooks/useAuth';
+import useModalA11y from '../../components/ui/useModalA11y';
 import type {
   DiseaseAnalysisStatus,
   DiseaseCandidate,
@@ -70,6 +72,25 @@ const getEntityId = (value?: string | User) => {
   if (!value) return '';
   if (typeof value === 'string') return value;
   return value._id || value.userId || '';
+};
+
+const productStatusLabels: Record<Product['status'], string> = {
+  draft: 'Bản nháp',
+  active: 'Đang theo dõi',
+  completed: 'Hoàn thành',
+  recalled: 'Đã thu hồi',
+};
+
+const pickDefaultSupportedProduct = (
+  items: Product[],
+  crops: DiseaseSupportedCrop[]
+): Product | undefined => {
+  const supported = items.filter((product) => Boolean(getCropMatch(product, crops)));
+  return (
+    supported.find((product) => product.status === 'active') ||
+    supported.find((product) => product.status !== 'recalled' && product.status !== 'draft') ||
+    supported[0]
+  );
 };
 
 const getCropMatch = (
@@ -196,6 +217,9 @@ const DiseaseDetectionPage: React.FC = () => {
   const [notes, setNotes] = useState('');
   const [images, setImages] = useState<File[]>([]);
   const [filterRisk, setFilterRisk] = useState('');
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<DiseaseDetection | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  useModalA11y(Boolean(confirmDeleteItem), () => !deleting && setConfirmDeleteItem(null), '.disease-confirm-modal');
 
   const canAnalyze =
     user?.role === 'admin' ||
@@ -236,7 +260,7 @@ const DiseaseDetectionPage: React.FC = () => {
     [imagePreviews]
   );
 
-  const load = async () => {
+  const load = useCallback(async () => {
     setLoading(true);
     setError('');
     setCapabilityError('');
@@ -277,11 +301,17 @@ const DiseaseDetectionPage: React.FC = () => {
         productResult.status === 'fulfilled'
           ? productResult.value.data.products
           : [];
-      const firstSupported = nextProducts.find((product) =>
-        Boolean(getCropMatch(product, nextCapabilities.supportedCrops))
+      const defaultProduct = pickDefaultSupportedProduct(
+        nextProducts,
+        nextCapabilities.supportedCrops
       );
       setCapabilities(nextCapabilities);
-      setProductId((current) => current || firstSupported?._id || '');
+      setProductId((current) => {
+        if (current && nextProducts.some((item) => item._id === current)) {
+          return current;
+        }
+        return defaultProduct?._id || '';
+      });
     } else {
       setCapabilityError(
         getApiErrorMessage(
@@ -292,11 +322,11 @@ const DiseaseDetectionPage: React.FC = () => {
     }
 
     setLoading(false);
-  };
+  }, [user?.role]);
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
   useEffect(() => {
     if (!productId) {
@@ -476,12 +506,15 @@ const DiseaseDetectionPage: React.FC = () => {
     return getEntityId(product.created_by) === getEntityId(user);
   };
 
-  const remove = async (id: string) => {
-    if (!window.confirm('Bạn có chắc muốn xóa kết quả nhận diện này?')) return;
+  const confirmRemove = async () => {
+    if (!confirmDeleteItem || deleting) return;
     try {
+      setDeleting(true);
       setError('');
-      await diseaseDetectionApi.delete(id);
-      setDetections((current) => current.filter((item) => item._id !== id));
+      await diseaseDetectionApi.delete(confirmDeleteItem._id);
+      setDetections((current) => current.filter((item) => item._id !== confirmDeleteItem._id));
+      setSuccessMessage('Đã xóa kết quả nhận diện.');
+      setConfirmDeleteItem(null);
     } catch (requestError: any) {
       setError(
         getApiErrorMessage(
@@ -489,6 +522,9 @@ const DiseaseDetectionPage: React.FC = () => {
           'Không thể xóa kết quả nhận diện.'
         )
       );
+      setConfirmDeleteItem(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -503,7 +539,7 @@ const DiseaseDetectionPage: React.FC = () => {
     !saving;
 
   return (
-    <main className="disease-page">
+    <div className="disease-page">
       <header className="disease-heading">
         <div>
           <span className="disease-eyebrow">GIÁM SÁT SỨC KHỎE CÂY TRỒNG</span>
@@ -650,6 +686,9 @@ const DiseaseDetectionPage: React.FC = () => {
                       <option key={product._id} value={product._id}>
                         {product.name} · {crop?.label || product.category} ·{' '}
                         {product.origin}
+                        {product.status !== 'active'
+                          ? ` (${productStatusLabels[product.status] || product.status})`
+                          : ''}
                       </option>
                     );
                   })}
@@ -1035,7 +1074,7 @@ const DiseaseDetectionPage: React.FC = () => {
                       <small>{item.model_version}</small>
                     </div>
                     {canDeleteDetection(item) && (
-                      <button type="button" onClick={() => void remove(item._id)}>
+                      <button type="button" onClick={() => setConfirmDeleteItem(item)}>
                         Xóa kết quả
                       </button>
                     )}
@@ -1046,7 +1085,38 @@ const DiseaseDetectionPage: React.FC = () => {
           </div>
         )}
       </section>
-    </main>
+      {confirmDeleteItem && (
+        <div
+          role="presentation"
+          onMouseDown={(e) => e.target === e.currentTarget && !deleting && setConfirmDeleteItem(null)}
+          style={{ position: 'fixed', inset: 0, zIndex: 1200, display: 'grid', placeItems: 'center', padding: 18, background: 'rgba(10, 26, 18, 0.56)', backdropFilter: 'blur(4px)' }}
+        >
+          <section
+            className="disease-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            style={{ width: 'min(440px, 100%)', padding: 22, borderRadius: 16, background: '#fff', border: '1px solid #d9e3dc', boxShadow: '0 24px 60px rgba(6,38,24,0.22)' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
+              <div>
+                <span className="disease-eyebrow">XÁC NHẬN XÓA</span>
+                <h2 style={{ margin: '4px 0 0', fontSize: 19 }}>Xóa kết quả nhận diện?</h2>
+              </div>
+              <button type="button" aria-label="Đóng" disabled={deleting} onClick={() => setConfirmDeleteItem(null)} style={{ width: 32, height: 32, border: '1px solid #e2e8e4', borderRadius: 8, background: '#f8faf9', fontSize: 18, cursor: 'pointer' }}>×</button>
+            </div>
+            <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.6, color: '#475569' }}>
+              Bạn có chắc muốn xóa kết quả nhận diện này? Các ảnh phân tích đi kèm cũng sẽ bị xóa và không thể hoàn tác.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" disabled={deleting} onClick={() => setConfirmDeleteItem(null)} style={{ minHeight: 38, padding: '0 14px', borderRadius: 10, border: '1px solid #d5e2da', background: '#fff', color: '#17352a', fontWeight: 700, cursor: 'pointer' }}>Hủy</button>
+              <button type="button" disabled={deleting} onClick={() => void confirmRemove()} style={{ minHeight: 38, padding: '0 16px', borderRadius: 10, border: 0, background: '#b91c1c', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                {deleting ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
   );
 };
 

@@ -23,5 +23,18 @@
 .account-card strong{font-size:26px;line-height:1.1}
 .account-card p{margin:0;color:var(--agri-text-secondary);font-size:13px;line-height:1.6}
 .account-state{min-height:320px;display:grid;place-items:center;color:var(--agri-text-secondary)}
+.account-avatar-field{display:grid;gap:8px}
+.account-field-label{color:var(--agri-text-secondary);font-size:12px;font-weight:800}
+.account-avatar-picker{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;border:1px solid var(--agri-border);border-radius:12px;background:var(--agri-canvas-soft)}
+.account-avatar-mini{width:48px;height:48px;border-radius:12px;overflow:hidden;display:grid;place-items:center;flex-shrink:0;background:linear-gradient(135deg,var(--agri-primary-600),var(--agri-accent-500));color:#fff;font-size:16px;font-weight:850}
+.account-avatar-mini img{width:100%;height:100%;object-fit:cover}
+.account-avatar-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.account-upload-btn{position:relative;display:inline-flex!important;align-items:center;justify-content:center;min-height:36px;padding:0 13px;border:1px solid var(--agri-primary-600);border-radius:9px;background:#fff;color:var(--agri-primary-700)!important;font-size:12px!important;font-weight:750!important;cursor:pointer}
+.account-upload-btn:hover{background:var(--agri-primary-50)}
+.account-upload-btn input[type="file"]{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.account-link-btn{min-height:34px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--agri-primary-700);font-size:12px;font-weight:750;cursor:pointer}
+.account-link-btn:hover{background:var(--agri-primary-50)}
+.account-link-btn.is-danger{color:var(--agri-danger-700)}
+.account-link-btn.is-danger:hover{background:var(--agri-danger-100)}
 @media(max-width:900px){.account-grid{grid-template-columns:1fr}.account-side{grid-template-columns:1fr 1fr}.account-avatar{width:76px;height:76px;border-radius:18px}}
 @media(max-width:680px){.account-hero{align-items:flex-start;flex-direction:column;padding:16px;border-radius:14px}.account-side{grid-template-columns:1fr}.account-panel{padding:16px;border-radius:14px}}

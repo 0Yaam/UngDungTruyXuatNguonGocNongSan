@@ -27,12 +27,20 @@ export const hasValidCoordinates = (
 
 export const formatCoordinate = (value: number) => value.toFixed(6);
 
+const escapeHtml = (value: string) =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 export const createMapPinIcon = (label = 'o') =>
   L.divIcon({
     className: 'agri-map-pin',
     html: `
       <div class="agri-map-pin__core">
-        <span>${label}</span>
+        <span>${escapeHtml(label)}</span>
       </div>
       <div class="agri-map-pin__shadow"></div>
     `,

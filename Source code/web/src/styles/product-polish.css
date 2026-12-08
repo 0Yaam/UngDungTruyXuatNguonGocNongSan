@@ -19,11 +19,12 @@ button, input, select, textarea { font: inherit; }
   background: radial-gradient(circle at 88% -8%, rgba(44, 155, 91, 0.11), transparent 31rem), linear-gradient(180deg, #f8faf8 0, #f1f5f2 100%);
 }
 .agr-shell__main { padding: clamp(22px, 2.7vw, 40px) var(--product-gutter) 64px; }
-.agr-shell__main > * { width: min(100%, var(--product-page-width)); margin-inline: auto; }
+.agr-shell__main > *:not(.camera-monitor-page) { width: min(100%, var(--product-page-width)); margin-inline: auto; }
 .agr-topbar { min-height: 76px; padding-inline: var(--product-gutter); border-bottom: 1px solid rgba(185, 205, 193, 0.72); background: rgba(250, 252, 250, 0.9); box-shadow: 0 6px 24px rgba(17, 54, 36, 0.04); backdrop-filter: blur(18px) saturate(1.2); }
 .agr-search { min-height: 46px; border-color: #d7e2da; border-radius: 12px; background: #fff; }
-.agr-nav__section { margin: 22px 13px 8px !important; color: rgba(222, 244, 228, 0.64) !important; font-size: 12px !important; font-weight: 800; letter-spacing: 0.11em !important; }
-.agr-nav__link { min-height: 46px; margin-block: 3px; border-radius: 10px; font-size: 13px; }
+.agr-nav__section { margin: 8px 12px 3px !important; color: rgba(222, 244, 228, 0.58) !important; font-size: 10.5px !important; font-weight: 800; letter-spacing: 0.11em !important; }
+.agr-nav__section:first-child { margin-top: 2px !important; }
+.agr-nav__link { min-height: 36px; margin-block: 1px; border-radius: 9px; font-size: 13px; }
 .agr-nav__link--active { background: linear-gradient(90deg, rgba(75, 171, 101, 0.31), rgba(63, 151, 90, 0.16)); }
 .agr-brand__text small, .agr-sidebar-user__copy small, .agr-user-button__copy small, .agr-popover small, .agr-notification-list strong, .agr-notification-list small, .agr-auth-loader small { font-size: 12px !important; }
 
@@ -35,14 +36,15 @@ button, input, select, textarea { font: inherit; }
 .agr-shell__main :where(.dash-eyebrow, .camera-eyebrow, .disease-eyebrow, .overview-eyebrow, .supply-heading span, .quality-heading span, .export-heading span, .journal-heading > div > span, .account-eyebrow) { color: var(--product-green) !important; font-size: 12px !important; font-weight: 850 !important; letter-spacing: 0.11em !important; }
 
 .agr-shell__main :where(.dash-panel, .feature-form-card, .feature-table-card, .journal-form, .journal-summary, .quality-list-panel, .disease-analyzer, .supply-list-panel, .supply-org-panel, .export-card, .account-panel) { border: 1px solid var(--product-line) !important; border-radius: 16px !important; background: #fff !important; box-shadow: var(--product-shadow) !important; }
-.agr-shell__main :where(button, .dash-button, .feature-page a[role="button"]) { min-height: 42px; border-radius: 10px; font-size: 13px !important; font-weight: 750; }
-.agr-shell__main :where(input, select, textarea) { min-height: 43px; border: 1px solid #cfdcd3 !important; border-radius: 10px !important; color: var(--product-ink); background: #fff; font-size: 14px !important; }
+.agr-shell__main :where(button, .dash-button, .feature-page a[role="button"]) { min-height: 40px; border-radius: 10px; font-size: 13px !important; font-weight: 750; }
+.agr-shell__main :where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) { min-height: 42px; border: 1px solid #cfdcd3 !important; border-radius: 10px !important; color: var(--product-ink); background: #fff; font-size: 14px !important; }
+.agr-shell__main input[type="checkbox"], .agr-shell__main input[type="radio"] { width: 18px; height: 18px; min-height: 0 !important; accent-color: var(--product-green); cursor: pointer; }
 .agr-shell__main textarea { min-height: 104px; }
 .agr-shell__main :where(label, dt) { color: #45584c; font-size: 12px !important; font-weight: 700; }
 .agr-shell__main :where(small, dd, time) { font-size: 12px !important; }
 .agr-shell__main table { width: 100%; border-collapse: separate; border-spacing: 0; }
-.agr-shell__main table th { padding: 13px 16px !important; color: #586a5f; background: #f3f7f4 !important; font-size: 12px !important; font-weight: 800; letter-spacing: 0.055em; text-transform: uppercase; }
-.agr-shell__main table td { padding: 15px 16px !important; border-top: 1px solid #e4ebe6; font-size: 13px !important; line-height: 1.5; }
+.agr-shell__main table th { padding: 12px 14px; color: #586a5f; background: #f3f7f4; font-size: 11.5px; font-weight: 800; letter-spacing: 0.055em; text-transform: uppercase; }
+.agr-shell__main table td { padding: 13px 14px; border-top: 1px solid #e4ebe6; font-size: 13px; line-height: 1.5; }
 .agr-shell__main table tbody tr:hover td { background: #f8fbf9; }
 
 .dash-stats, .overview-kpis, .quality-stats, .supply-stats, .disease-stats { gap: 12px !important; }
@@ -63,12 +65,8 @@ button, input, select, textarea { font: inherit; }
 .quality-card-top small, .quality-result, .quality-type, .quality-card dt, .quality-card dd, .quality-card footer a, .quality-card footer span, .quality-card footer button, .supply-record-meta, .supply-status, .supply-org-grid article > small, .supply-org-grid div, .supply-form-grid small { font-size: 12px !important; }
 .quality-card h3, .supply-org-grid h3 { font-size: 17px !important; }
 
-.supply-hero { grid-template-columns: minmax(0, 0.9fr) minmax(430px, 1.1fr) !important; gap: 0 !important; overflow: hidden; padding: 0 !important; border: 1px solid #cfddd3 !important; border-radius: 20px !important; background: #fff !important; box-shadow: 0 18px 48px rgba(13, 59, 37, 0.1) !important; }
-.supply-hero .supply-heading { padding: clamp(28px, 4vw, 54px) !important; }
-.supply-hero__visual { min-height: 330px !important; border-radius: 0 !important; }
-.supply-hero__visual-copy { right: 28px !important; bottom: 26px !important; left: 28px !important; }
-.supply-hero__visual-copy > span, .supply-hero__visual-copy p { font-size: 12px !important; }
-.supply-hero__visual-copy strong { font-size: clamp(20px, 2vw, 28px) !important; }
+.supply-hero { display: block !important; overflow: visible; padding: 0 !important; border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; }
+.supply-hero .supply-heading { padding: 0 0 6px !important; }
 .supply-record { gap: 16px !important; padding: 18px 20px !important; }
 .supply-record h3 { font-size: 16px !important; }
 .supply-record p { font-size: 13px !important; line-height: 1.55; }
@@ -87,7 +85,7 @@ button, input, select, textarea { font: inherit; }
 .camera-mode-switch button.is-active { background: #fff !important; color: var(--product-green-dark) !important; box-shadow: 0 5px 14px rgba(21, 65, 41, 0.1); }
 .camera-key, .camera-task-panel { padding: 20px !important; }
 
-.agr-shell__main :where(.quality-modal, .supply-modal, .camera-modal, .disease-modal) { border: 1px solid #d9e3dc; border-radius: 18px !important; box-shadow: 0 28px 90px rgba(5, 35, 22, 0.28) !important; }
+.agr-shell__main :where(.quality-modal, .supply-modal, .camera-form, .disease-modal) { border: 1px solid #d9e3dc; border-radius: 18px !important; box-shadow: 0 28px 90px rgba(5, 35, 22, 0.28) !important; }
 
 @media (max-width: 1100px) {
   .supply-hero { grid-template-columns: 1fr !important; }
@@ -107,13 +105,15 @@ button, input, select, textarea { font: inherit; }
   .supply-hero__visual { display: none !important; }
   .quality-grid, .supply-org-grid { padding: 12px !important; }
   .agr-shell__main table th, .agr-shell__main table td { padding: 12px !important; }
+  .trace-public-bar__cta { order: 2; }
+  .trace-public-bar__search { order: 3; flex: 1 1 100% !important; max-width: none !important; }
 }
 
 @media (max-width: 430px) {
   body { font-size: 14px; }
   .agr-bottom-nav__link { font-size: 12px !important; }
-  .dash-stats, .overview-kpis, .quality-stats, .supply-stats, .disease-stats { grid-template-columns: 1fr !important; }
-  .dash-stat, .overview-kpis article, .quality-stats article, .supply-stats article, .disease-stats article { min-height: 0; }
+  .overview-kpis, .quality-stats, .supply-stats, .disease-stats { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px !important; }
+  .dash-stat, .overview-kpis article, .quality-stats article, .supply-stats article, .disease-stats article { min-height: 0; padding: 14px !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {

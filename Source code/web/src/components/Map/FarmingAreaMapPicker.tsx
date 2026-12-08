@@ -34,14 +34,23 @@ interface FarmingAreaMapPickerProps {
 
 const pickerIcon = createMapPinIcon('+');
 
-const MapViewportSync: React.FC<{ center: Coordinates }> = ({ center }) => {
+const MapViewportSync: React.FC<{ lat: number; lng: number }> = ({ lat, lng }) => {
   const map = useMap();
 
   useEffect(() => {
-    map.flyTo([center.lat, center.lng], map.getZoom(), {
-      duration: 0.6,
+    const timer = window.setTimeout(() => map.invalidateSize(), 100);
+    return () => window.clearTimeout(timer);
+  }, [map]);
+
+  useEffect(() => {
+    const current = map.getCenter();
+    if (Math.abs(current.lat - lat) < 0.00001 && Math.abs(current.lng - lng) < 0.00001) {
+      return;
+    }
+    map.flyTo([lat, lng], map.getZoom(), {
+      duration: 0.5,
     });
-  }, [center, map]);
+  }, [lat, lng, map]);
 
   return null;
 };
@@ -96,7 +105,7 @@ const FarmingAreaMapPicker: React.FC<FarmingAreaMapPickerProps> = ({
               marginBottom: spacing[1],
             }}
           >
-            Chon vi tri vung trong
+            Chọn vị trí vùng trồng
           </div>
           <div
             style={{
@@ -106,8 +115,8 @@ const FarmingAreaMapPicker: React.FC<FarmingAreaMapPickerProps> = ({
               maxWidth: 460,
             }}
           >
-            Bam tren ban do hoac keo pin de cap nhat toa do. He thong se goi y
-            lai dia chi gan nhat.
+            Bấm trên bản đồ hoặc kéo ghim để cập nhật tọa độ. Hệ thống sẽ gợi ý
+            lại địa chỉ gần nhất.
           </div>
         </div>
         <div
@@ -164,7 +173,7 @@ const FarmingAreaMapPicker: React.FC<FarmingAreaMapPickerProps> = ({
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
           />
-          <MapViewportSync center={center} />
+          <MapViewportSync lat={center.lat} lng={center.lng} />
           <MapSelectionEvents onCoordinatesChange={onCoordinatesChange} />
           <Marker
             position={[markerPosition.lat, markerPosition.lng]}
@@ -186,6 +195,7 @@ const FarmingAreaMapPicker: React.FC<FarmingAreaMapPickerProps> = ({
         <div
           style={{
             position: 'absolute',
+            zIndex: 500,
             top: spacing[3],
             left: spacing[3],
             right: spacing[3],
@@ -207,7 +217,7 @@ const FarmingAreaMapPicker: React.FC<FarmingAreaMapPickerProps> = ({
               fontWeight: typography.weights.semibold,
             }}
           >
-            Bam tren map hoac keo pin
+            Bấm trên bản đồ hoặc kéo ghim
           </div>
           {address && (
             <div

@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import CameraFeed from './components/CameraFeed';
 import CameraNavigator from './components/CameraNavigator';
 import useModalA11y from '../../components/ui/useModalA11y';
-import { purposeLabels, sourceLabels, statusLabels, statusTone } from './cameraUi';
-import StatusBadge from '../../components/ui/StatusBadge';
+import { purposeLabels, sourceLabels, statusLabels } from './cameraUi';
 import { Camera, CameraPayload, CameraTask, CameraTaskRun, cameraApi } from '../../core/api/camera.api';
 import { FarmingArea, farmingAreaApi } from '../../core/api/farmingArea.api';
+import { productApi } from '../../core/api/product.api';
+import { useAuth } from '../../core/hooks/useAuth';
+import type { Product } from '../../core/types';
 import './CameraPage.css';
 
 const emptyForm: CameraPayload = {
@@ -27,24 +29,33 @@ const emptyForm: CameraPayload = {
 const GRID_PAGE_SIZE = 12;
 
 const messageOf = (error: any) =>
-  error?.response?.data?.message || error?.message || 'Không thể thực hiện yêu cầu.';
+  error?.response?.data?.message || error?.response?.data?.msg || error?.message || 'Không thể thực hiện yêu cầu.';
 
 const formatTime = (value?: string) => value
   ? new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'medium' }).format(new Date(value))
   : 'Chưa ghi nhận';
 
 const CameraPage: React.FC = () => {
+  const { user } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
   const queryMode = new URLSearchParams(location.search).get('mode');
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [tasks, setTasks] = useState<CameraTask[]>([]);
   const [farmingAreas, setFarmingAreas] = useState<FarmingArea[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
   const [areaFilter, setAreaFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [viewMode, setViewMode] = useState<'focus' | 'grid'>('focus');
   const [navigatorOpen, setNavigatorOpen] = useState(() => window.matchMedia('(min-width: 701px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 701px)');
+    const onChange = (event: MediaQueryListEvent) => setNavigatorOpen(event.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
   const [aiMenuOpen, setAiMenuOpen] = useState(false);
   const [gridPage, setGridPage] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -56,12 +67,24 @@ const CameraPage: React.FC = () => {
   const [image, setImage] = useState<File>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [modalError, setModalError] = useState('');
+  const [loadError, setLoadError] = useState(false);
   const [ingestKey, setIngestKey] = useState('');
-  useModalA11y(showForm, () => setShowForm(false), '.camera-form');
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'delete' | 'rotate'; camera: Camera } | null>(null);
+  useModalA11y(showForm || Boolean(confirmAction), () => { if (!busy) { setShowForm(false); setConfirmAction(null); } }, '.camera-form');
   const [pairingCode, setPairingCode] = useState('');
   const stageViewportRef = useRef<HTMLDivElement>(null);
+  const actionMenuRef = useRef<HTMLDetailsElement>(null);
 
+  const isFarmer = user?.role === 'farmer';
   const productFilter = useMemo(() => new URLSearchParams(location.search).get('product') || '', [location.search]);
+  const filteredProductName = useMemo(() => {
+    if (!productFilter) return '';
+    return products.find((item) => item._id === productFilter)?.name
+      || cameras.find((item) => item.product?._id === productFilter)?.product?.name
+      || productFilter;
+  }, [cameras, productFilter, products]);
   const visibleCameras = useMemo(() => {
     const keyword = search.trim().toLocaleLowerCase('vi-VN');
     return cameras.filter((camera) => {
@@ -88,19 +111,30 @@ const CameraPage: React.FC = () => {
   const gridCameras = visibleCameras.slice(gridPage * GRID_PAGE_SIZE, (gridPage + 1) * GRID_PAGE_SIZE);
 
   const load = useCallback(async () => {
+    setLoadError(false);
     try {
-      const [cameraResponse, areaResponse, taskResponse] = await Promise.all([
-        cameraApi.list(), farmingAreaApi.getAll(), cameraApi.tasks(),
+      const [cameraResponse, areaResponse, taskResponse, productResponse] = await Promise.all([
+        cameraApi.list(),
+        isFarmer ? farmingAreaApi.getMyAreas() : farmingAreaApi.getAll(),
+        cameraApi.tasks(),
+        (isFarmer ? productApi.getMine() : productApi.getAll()).catch(() => ({ data: { products: [] } })),
       ]);
-      setCameras(cameraResponse.data.cameras);
-      setFarmingAreas(areaResponse.data.farmingAreas);
-      setTasks(taskResponse.data.tasks);
-      setSelectedId((current) => current || cameraResponse.data.cameras[0]?._id || '');
+      const loadedCameras = cameraResponse.data.cameras || [];
+      setCameras(loadedCameras);
+      setFarmingAreas(areaResponse.data.farmingAreas || []);
+      setTasks(taskResponse.data.tasks || []);
+      setProducts((productResponse.data as any)?.products || []);
+      setSelectedId((current) => {
+        if (current && loadedCameras.some((cam) => cam._id === current)) return current;
+        const preferred = loadedCameras.find((cam) => cam.status === 'online') || loadedCameras[0];
+        return preferred?._id || '';
+      });
       setError('');
-    } catch (loadError) {
-      setError(messageOf(loadError));
+    } catch (loadErr) {
+      setLoadError(true);
+      setError(messageOf(loadErr));
     }
-  }, []);
+  }, [isFarmer]);
 
   const loadRuns = useCallback(async () => {
     if (!selected?._id || !mode) {
@@ -119,7 +153,8 @@ const CameraPage: React.FC = () => {
   useEffect(() => { void loadRuns(); }, [loadRuns]);
   useEffect(() => { setMode(queryMode || ''); }, [queryMode]);
 
-  useEffect(() => { setGridPage(0); }, [areaFilter, search, statusFilter]);
+  useEffect(() => { setGridPage(0); }, [areaFilter, productFilter, search, statusFilter]);
+  useEffect(() => { setImage(undefined); }, [selected?._id]);
 
   useEffect(() => {
     const handleFullscreenChange = () => setIsFullscreen(document.fullscreenElement === stageViewportRef.current);
@@ -129,13 +164,19 @@ const CameraPage: React.FC = () => {
 
   const openCreate = () => {
     setEditingId('');
-    setForm({ ...emptyForm, farming_area: areaFilter || farmingAreas[0]?._id || '' });
+    setForm({
+      ...emptyForm,
+      farming_area: areaFilter || farmingAreas[0]?._id || '',
+      product: productFilter || '',
+    });
     setIngestKey('');
     setPairingCode('');
+    setModalError('');
     setShowForm(true);
   };
 
   const openEdit = (camera: Camera) => {
+    if (actionMenuRef.current) actionMenuRef.current.open = false;
     setEditingId(camera._id);
     setForm({
       name: camera.name,
@@ -145,58 +186,98 @@ const CameraPage: React.FC = () => {
       stream_path: camera.stream_path || '',
       playback_url: camera.playback_url,
       snapshot_url: camera.snapshot_url || '',
-      farming_area: camera.farming_area?._id,
-      product: camera.product?._id,
+      farming_area: camera.farming_area?._id || '',
+      product: camera.product?._id || '',
       location: camera.location || '',
       is_enabled: camera.is_enabled,
       status_override: camera.status_override,
     });
     setIngestKey('');
     setPairingCode(camera.code);
+    setModalError('');
     setShowForm(true);
   };
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    setError('');
+    setModalError('');
     try {
+      const payload: CameraPayload = {
+        ...form,
+        stream_path: form.stream_path?.trim() || undefined,
+        product: editingId ? (form.product || '') : (form.product || undefined),
+        playback_url:
+          form.source_type !== 'phone' && form.playback_url?.toLowerCase().startsWith('phone://')
+            ? ''
+            : form.playback_url,
+      };
       if (editingId) {
-        await cameraApi.update(editingId, form);
+        await cameraApi.update(editingId, payload);
         setShowForm(false);
+        setNotice('Đã cập nhật cấu hình camera.');
       } else {
-        const response = await cameraApi.create(form);
+        const response = await cameraApi.create(payload);
+        const createdCamera = response.data.camera;
+        setEditingId(createdCamera._id);
+        setSelectedId(createdCamera._id);
+        setForm((current) => ({
+          ...current,
+          stream_path: createdCamera.stream_path || '',
+          playback_url: createdCamera.playback_url || current.playback_url,
+        }));
         setIngestKey(response.data.ingest_key);
-        setPairingCode(response.data.camera.code);
+        setPairingCode(createdCamera.code);
+        setNotice('Đã tạo camera mới. Hãy lưu lại thông tin kết nối bên dưới trước khi đóng.');
       }
       await load();
     } catch (saveError) {
-      setError(messageOf(saveError));
+      setModalError(messageOf(saveError));
     } finally {
       setBusy(false);
     }
   };
 
-  const remove = async (camera: Camera) => {
-    if (!window.confirm(`Xóa camera “${camera.name}”? Camera và lịch sử tác vụ liên quan sẽ bị xóa. Thao tác này không thể hoàn tác.`)) return;
+  const copyText = async (value: string, label: string) => {
+    if (actionMenuRef.current) actionMenuRef.current.open = false;
     try {
-      await cameraApi.remove(camera._id);
-      setSelectedId('');
-      await load();
-    } catch (removeError) {
-      setError(messageOf(removeError));
+      await navigator.clipboard.writeText(value);
+      setNotice(`Đã sao chép ${label}: ${value}`);
+      setError('');
+    } catch {
+      setError(`Không thể tự động sao chép. Giá trị cần sao chép: ${value}`);
     }
   };
 
-  const rotateKey = async (camera: Camera) => {
-    if (!window.confirm(`Tạo ingest key mới cho “${camera.name}”? Key cũ sẽ ngừng hoạt động ngay.`)) return;
+  const clearProductFilter = () => {
+    const params = new URLSearchParams(location.search);
+    params.delete('product');
+    const qs = params.toString();
+    navigate(qs ? `${location.pathname}?${qs}` : location.pathname, { replace: true });
+  };
+
+  const executeConfirmAction = async () => {
+    if (!confirmAction || busy) return;
+    const { kind, camera } = confirmAction;
     setBusy(true);
+    setError('');
     try {
-      const response = await cameraApi.rotateKey(camera._id);
-      openEdit(camera);
-      setIngestKey(response.data.ingest_key);
-    } catch (rotateError) {
-      setError(messageOf(rotateError));
+      if (kind === 'delete') {
+        await cameraApi.remove(camera._id);
+        setSelectedId('');
+        setConfirmAction(null);
+        setNotice(`Đã xóa camera “${camera.name}”.`);
+        await load();
+      } else {
+        const response = await cameraApi.rotateKey(camera._id);
+        setConfirmAction(null);
+        openEdit(camera);
+        setIngestKey(response.data.ingest_key);
+        setNotice(`Đã tạo lại khóa kết nối mới cho “${camera.name}”.`);
+      }
+    } catch (actionError) {
+      setError(messageOf(actionError));
+      setConfirmAction(null);
     } finally {
       setBusy(false);
     }
@@ -268,7 +349,19 @@ const CameraPage: React.FC = () => {
       </header>
 
       {error && <div className="camera-alert" role="alert">{error}</div>}
-      {!farmingAreas.length && <div className="camera-notice">Cần tạo vùng trồng trước khi thêm camera giám sát.</div>}
+      {notice && (
+        <div className="camera-notice camera-notice--dismissible" role="status">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} aria-label="Ẩn thông báo">×</button>
+        </div>
+      )}
+      {productFilter && (
+        <div className="camera-notice camera-notice--dismissible">
+          <span>Đang lọc camera theo lô: <strong>{filteredProductName}</strong></span>
+          <button type="button" className="camera-chip-clear" onClick={clearProductFilter}>Xem tất cả camera</button>
+        </div>
+      )}
+      {!farmingAreas.length && !loadError && <div className="camera-notice">Cần tạo vùng trồng trước khi thêm camera giám sát.</div>}
 
       {viewMode === 'grid' && (
         <section className="monitor-filterbar" aria-label="Bộ lọc camera">
@@ -314,7 +407,7 @@ const CameraPage: React.FC = () => {
             />
           )}
 
-          <main className="monitor-stage">
+          <div className="monitor-stage">
             {selected ? (
               <section className="camera-stage" aria-label={`Camera ${selected.name}`}>
                 <div className="camera-stage__header">
@@ -361,13 +454,23 @@ const CameraPage: React.FC = () => {
                       )}
                     </div>
 
-                    <details className="camera-action-menu">
+                    <details className="camera-action-menu" ref={actionMenuRef}>
                       <summary>Quản lý</summary>
                       <div>
                         <button type="button" onClick={() => openEdit(selected)}>Chỉnh sửa camera</button>
-                        {selected.source_type === 'phone' && <button type="button" onClick={() => navigator.clipboard.writeText(selected.code)}>Sao chép mã ghép</button>}
-                        {selected.source_type !== 'phone' && <button type="button" onClick={() => rotateKey(selected)}>Tạo lại khóa kết nối</button>}
-                        <button type="button" className="danger" onClick={() => remove(selected)}>Xóa camera</button>
+                        {selected.source_type === 'phone' && (
+                          <button type="button" onClick={() => void copyText(selected.code, 'mã ghép camera')}>
+                            Sao chép mã ghép
+                          </button>
+                        )}
+                        {selected.source_type !== 'phone' && (
+                          <button type="button" onClick={() => { if (actionMenuRef.current) actionMenuRef.current.open = false; setConfirmAction({ kind: 'rotate', camera: selected }); }}>
+                            Tạo lại khóa kết nối
+                          </button>
+                        )}
+                        <button type="button" className="danger" onClick={() => { if (actionMenuRef.current) actionMenuRef.current.open = false; setConfirmAction({ kind: 'delete', camera: selected }); }}>
+                          Xóa camera
+                        </button>
                       </div>
                     </details>
                   </div>
@@ -390,9 +493,9 @@ const CameraPage: React.FC = () => {
                 {selected.last_error && <div className="camera-alert camera-alert--inside">Không thể phát camera: {selected.last_error}</div>}
               </section>
             ) : (
-              <div className="camera-empty camera-empty--stage">Không có camera phù hợp với bộ lọc hiện tại.</div>
+              <div className="camera-empty camera-empty--stage">{loadError ? <>Không thể tải camera. <button type="button" onClick={() => void load()}>Thử lại</button></> : 'Không có camera phù hợp với bộ lọc hiện tại.'}</div>
             )}
-          </main>
+          </div>
 
           {selected && selectedTask && (
             <aside className="camera-ai-panel" aria-label={`Tác vụ ${selectedTask.name}`}>
@@ -453,7 +556,7 @@ const CameraPage: React.FC = () => {
           )}
         </div>
       ) : (
-        <main className="monitor-grid-workspace">
+        <div className="monitor-grid-workspace">
           <div className={`camera-grid camera-grid--${Math.min(gridCameras.length, 5)}`}>
             {gridCameras.map((camera) => (
               <article
@@ -488,7 +591,8 @@ const CameraPage: React.FC = () => {
                     <span>{camera.farming_area?.name || camera.location || purposeLabels[camera.purpose]}</span>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={(event) => {
+                        event.stopPropagation();
                         setSelectedId(camera._id);
                         setViewMode('focus');
                         setNavigatorOpen(false);
@@ -502,7 +606,7 @@ const CameraPage: React.FC = () => {
             ))}
           </div>
 
-          {!visibleCameras.length && <div className="camera-empty camera-empty--stage">Không tìm thấy camera phù hợp.</div>}
+            {!visibleCameras.length && <div className="camera-empty camera-empty--stage">{loadError ? <>Không thể tải camera. <button type="button" onClick={() => void load()}>Thử lại</button></> : 'Không tìm thấy camera phù hợp.'}</div>}
           {gridPageCount > 1 && (
             <nav className="camera-grid-pagination" aria-label="Phân trang camera">
               <button type="button" disabled={gridPage === 0} onClick={() => setGridPage((page) => Math.max(0, page - 1))}>Trang trước</button>
@@ -510,17 +614,59 @@ const CameraPage: React.FC = () => {
               <button type="button" disabled={gridPage >= gridPageCount - 1} onClick={() => setGridPage((page) => Math.min(gridPageCount - 1, page + 1))}>Trang sau</button>
             </nav>
           )}
-        </main>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div className="camera-modal" role="presentation" onClick={(event) => { if (event.target === event.currentTarget && !busy) setConfirmAction(null); }}>
+          <div className="camera-form" role="dialog" aria-modal="true" style={{ maxWidth: 460 }}>
+            <header>
+              <div>
+                <h2>{confirmAction.kind === 'delete' ? 'Xóa camera?' : 'Tạo lại khóa kết nối?'}</h2>
+                <p>{confirmAction.camera.name}</p>
+              </div>
+              <button type="button" disabled={busy} onClick={() => setConfirmAction(null)} aria-label="Đóng">×</button>
+            </header>
+            <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: '#475569' }}>
+              {confirmAction.kind === 'delete'
+                ? `Camera “${confirmAction.camera.name}” và toàn bộ lịch sử chạy tác vụ AI liên quan sẽ bị xóa vĩnh viễn.`
+                : `Khóa kết nối (ingest key) cũ của “${confirmAction.camera.name}” sẽ ngừng hoạt động ngay sau khi tạo khóa mới.`}
+            </p>
+            <footer>
+              <button type="button" disabled={busy} onClick={() => setConfirmAction(null)}>Hủy</button>
+              <button
+                type="button"
+                className={`camera-button ${confirmAction.kind === 'delete' ? 'camera-button--danger' : 'camera-button--primary'}`}
+                disabled={busy}
+                onClick={() => void executeConfirmAction()}
+              >
+                {busy ? 'Đang xử lý...' : confirmAction.kind === 'delete' ? 'Xác nhận xóa' : 'Tạo khóa mới'}
+              </button>
+            </footer>
+          </div>
+        </div>
       )}
 
       {showForm && (
-        <div className="camera-modal" role="dialog" aria-modal="true" aria-label="Cấu hình camera">
-          <form className="camera-form" onSubmit={save}>
+        <div className="camera-modal" onClick={(event) => { if (event.target === event.currentTarget) setShowForm(false); }}>
+          <form className="camera-form" role="dialog" aria-modal="true" aria-label="Cấu hình camera" onSubmit={save}>
             <header><div><h2>{editingId ? 'Cấu hình điểm quan sát' : 'Thêm camera cho vùng trồng'}</h2><p>Camera phải thuộc một vùng sản xuất và có mục đích quan sát rõ ràng.</p></div><button type="button" onClick={() => setShowForm(false)} aria-label="Đóng">×</button></header>
+            {modalError && <div className="camera-alert" role="alert">{modalError}</div>}
             <label>Vùng trồng<select required value={form.farming_area || ''} onChange={(event) => setForm({ ...form, farming_area: event.target.value })}><option value="">Chọn vùng trồng</option>{farmingAreas.map((area) => <option key={area._id} value={area._id}>{area.name} · {area.address}</option>)}</select></label>
+            <label>Gắn lô sản phẩm (không bắt buộc)<select value={form.product || ''} onChange={(event) => setForm({ ...form, product: event.target.value })}><option value="">Không gắn riêng lô nào</option>{products.map((item) => <option key={item._id} value={item._id}>{item.name}{item.batch_code ? ` (${item.batch_code})` : ''}</option>)}</select></label>
             <label>Mục đích quan sát<select value={form.purpose} onChange={(event) => setForm({ ...form, purpose: event.target.value as Camera['purpose'] })}>{Object.entries(purposeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             <label>Tên điểm quan sát<input required value={form.name} placeholder="Ví dụ: Camera luống cà chua số 1" onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
-            <label>Loại nguồn<select value={form.source_type} onChange={(event) => setForm({ ...form, source_type: event.target.value as Camera['source_type'] })}><option value="mediamtx">MediaMTX / RTSP</option><option value="webrtc">WebRTC</option><option value="hls">HLS</option><option value="mjpeg">MJPEG</option><option value="phone">Điện thoại qua Tailscale</option></select></label>
+            <label>Loại nguồn<select value={form.source_type} onChange={(event) => {
+              const nextType = event.target.value as Camera['source_type'];
+              setForm((current) => ({
+                ...current,
+                source_type: nextType,
+                playback_url:
+                  nextType !== 'phone' && current.playback_url?.toLowerCase().startsWith('phone://')
+                    ? ''
+                    : current.playback_url,
+              }));
+            }}><option value="mediamtx">MediaMTX / RTSP</option><option value="webrtc">WebRTC</option><option value="hls">HLS</option><option value="mjpeg">MJPEG</option><option value="phone">Điện thoại (Camera trực tiếp)</option></select></label>
             {form.source_type !== 'phone' && <>
               <label>Stream path<input value={form.stream_path || ''} placeholder="nha-kinh-01" onChange={(event) => setForm({ ...form, stream_path: event.target.value })} /></label>
               <label>Playback URL<input value={form.playback_url || ''} placeholder="Để trống nếu dùng stream path MediaMTX" onChange={(event) => setForm({ ...form, playback_url: event.target.value })} /></label>
@@ -534,19 +680,30 @@ const CameraPage: React.FC = () => {
             <label className="camera-checkbox"><input type="checkbox" checked={form.is_enabled !== false} onChange={(event) => setForm({ ...form, is_enabled: event.target.checked })} />Camera đang bật</label>
               {form.source_type === 'phone' && pairingCode && (
                 <div className="camera-key camera-key--pairing">
-                  <strong>Mã ghép camera trên điện thoại</strong>
+                  <div className="camera-key__row">
+                    <strong>Mã ghép camera trên điện thoại</strong>
+                    <button type="button" onClick={() => void copyText(pairingCode, 'mã ghép')}>Sao chép</button>
+                  </div>
                   <code>{pairingCode}</code>
                   <small>Nhập mã bắt đầu bằng CAM- này vào ứng dụng Phone Camera. Không nhập ingest key.</small>
                 </div>
               )}
               {form.source_type !== 'phone' && ingestKey && (
                 <div className="camera-key">
-                  <strong>Ingest key chỉ hiển thị một lần</strong>
+                  <div className="camera-key__row">
+                    <strong>Ingest key chỉ hiển thị một lần</strong>
+                    <button type="button" onClick={() => void copyText(ingestKey, 'ingest key')}>Sao chép</button>
+                  </div>
                   <code>{ingestKey}</code>
                   <small>Khóa bí mật này chỉ dùng cho agent heartbeat, không phải mã ghép camera.</small>
                 </div>
               )}
-            <footer><button type="button" onClick={() => setShowForm(false)}>Đóng</button><button className="camera-button camera-button--primary" disabled={busy}>{busy ? 'Đang lưu...' : 'Lưu camera'}</button></footer>
+            <footer>
+              <button type="button" onClick={() => setShowForm(false)}>Đóng</button>
+              <button type="submit" className="camera-button camera-button--primary" disabled={busy}>
+                {busy ? 'Đang lưu...' : editingId ? 'Cập nhật camera' : 'Lưu camera'}
+              </button>
+            </footer>
           </form>
         </div>
       )}

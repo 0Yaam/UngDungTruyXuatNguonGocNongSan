@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BrowserRouter,
   Link,
@@ -9,9 +9,11 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
 } from 'react-router-dom';
 import { AuthProvider } from './core/context/AuthContext';
 import { useAuth } from './core/hooks/useAuth';
+import axiosClient from './core/api/axiosClient';
 import './styles/shell.css';
 
 const AccountPage = React.lazy(() => import('./pages/Account/AccountPage'));
@@ -19,7 +21,7 @@ const AdminPage = React.lazy(() => import('./pages/Admin/AdminPage'));
 const CameraPage = React.lazy(() => import('./pages/Camera/CameraPage'));
 const CertificationPage = React.lazy(() => import('./pages/Certification/CertificationPage'));
 const DashboardPage = React.lazy(() => import('./pages/Dashboard/DashboardPage'));
-const DesignLabPage = React.lazy(() => import('./pages/DesignLab/DesignLabPage'));
+const DiseaseDetectionPage = React.lazy(() => import('./pages/DiseaseDetection/DiseaseDetectionPage'));
 const ExportPage = React.lazy(() => import('./pages/Export/ExportPage'));
 const FarmingAreaPage = React.lazy(() => import('./pages/FarmingArea/FarmingAreaPage'));
 const JournalPage = React.lazy(() => import('./pages/Journal/JournalPage'));
@@ -29,6 +31,16 @@ const ProductDetailPage = React.lazy(() => import('./pages/ProductDetail/Product
 const QualityInspectionPage = React.lazy(() => import('./pages/QualityInspection/QualityInspectionPage'));
 const SupplyChainPage = React.lazy(() => import('./pages/SupplyChain/SupplyChainPage'));
 const TraceDetailPage = React.lazy(() => import('./pages/TraceDetail/TraceDetailPage'));
+
+type AppNotification = {
+  _id: string;
+  title: string;
+  message: string;
+  type: 'info' | 'success' | 'warning' | 'error';
+  category: 'product' | 'trace_event' | 'certification' | 'camera' | 'system';
+  relatedEntity?: { type: string; id: string };
+  isRead: boolean;
+};
 
 type IconName =
   | 'bell'
@@ -57,16 +69,13 @@ type NavigationItem = {
   label: string;
   shortLabel?: string;
   icon: IconName;
-  section: 'main' | 'production' | 'quality' | 'traceability' | 'operations' | 'system';
+  section: 'production' | 'quality' | 'system';
 };
 
 const navigationSectionLabels: Record<NavigationItem['section'], string> = {
-  main: 'Tổng quan',
-  production: 'Sản xuất',
-  quality: 'Chất lượng & tin cậy',
-  traceability: 'Truy xuất',
-  operations: 'Vận hành',
-  system: 'Hệ thống',
+  production: 'Vận hành & sản xuất',
+  quality: 'Chất lượng & chuỗi',
+  system: 'Báo cáo & hệ thống',
 };
 
 const Icon: React.FC<{ name: IconName; size?: number }> = ({ name, size = 21 }) => {
@@ -214,7 +223,8 @@ const Brand: React.FC<{ compact?: boolean }> = ({ compact = false }) => (
 
 const initialsFromName = (name?: string) => {
   const words = (name || 'Người dùng').trim().split(/\s+/).filter(Boolean);
-  return words.slice(-2).map((word) => word.charAt(0)).join('').toUpperCase();
+  if (words.length <= 1) return (words[0] || 'U').slice(0, 2).toUpperCase();
+  return `${words[0].charAt(0)}${words[words.length - 1].charAt(0)}`.toUpperCase();
 };
 
 const roleLabel = (role?: string) => {
@@ -251,23 +261,81 @@ const AppShell: React.FC = () => {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [openPanel, setOpenPanel] = useState<'help' | 'notifications' | 'user' | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(true);
+  const [notificationsError, setNotificationsError] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [sidebarCompact, setSidebarCompact] = useState(() => localStorage.getItem('agritrace.sidebar') === 'compact');
+  useEffect(() => { setAvatarFailed(false); }, [user?.avatar]);
+  const loadNotifications = useCallback(async () => {
+    setNotificationsLoading(true);
+    setNotificationsError(false);
+    try {
+      const [list, count] = await Promise.all([
+        axiosClient.get<{ notifications: AppNotification[] }>('/notifications?limit=20'),
+        axiosClient.get<{ count: number }>('/notifications/unread-count'),
+      ]);
+      setNotifications(list.data.notifications);
+      setUnreadCount(count.data.count);
+    } catch {
+      setNotificationsError(true);
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, []);
+  useEffect(() => { void loadNotifications(); }, [loadNotifications]);
+  const openNotification = async (notification: AppNotification) => {
+    if (!notification.isRead) {
+      try {
+        await axiosClient.patch(`/notifications/${notification._id}/read`);
+        setNotifications((items) => items.map((item) => item._id === notification._id ? { ...item, isRead: true } : item));
+        setUnreadCount((count) => Math.max(0, count - 1));
+      } catch {
+        setNotificationsError(true);
+        return;
+      }
+    }
+    const isConsumer = user?.role === 'consumer';
+    const target = notification.relatedEntity?.type === 'product' && notification.relatedEntity.id
+      ? (isConsumer ? `/trace/${notification.relatedEntity.id}` : `/products/${notification.relatedEntity.id}`)
+      : notification.category === 'certification' ? '/certifications'
+      : notification.category === 'camera' && !isConsumer ? '/cameras'
+      : notification.category === 'trace_event' && !isConsumer ? '/add-event'
+      : notification.category === 'product' ? '/products'
+      : null;
+    setOpenPanel(null);
+    if (target) navigate(target);
+  };
+
+  const markAllNotificationsRead = async () => {
+    try {
+      await axiosClient.patch('/notifications/read-all');
+      setNotifications((items) => items.map((item) => ({ ...item, isRead: true })));
+      setUnreadCount(0);
+    } catch {
+      setNotificationsError(true);
+    }
+  };
 
   const navigation = useMemo<NavigationItem[]>(
     () => [
-      { to: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: 'dashboard', section: 'main' },
+      { to: '/', label: 'Tổng quan', shortLabel: 'Tổng quan', icon: 'dashboard', section: 'production' },
       { to: '/products', label: 'Lô nông sản', shortLabel: 'Lô hàng', icon: 'package', section: 'production' },
-      { to: '/farming-areas', label: 'Vùng trồng', icon: 'pin', section: 'production' },
-      { to: '/add-event', label: 'Nhật ký canh tác', shortLabel: 'Nhật ký', icon: 'journal', section: 'production' },
       ...(user?.role !== 'consumer'
-        ? [{ to: '/cameras', label: 'Giám sát nông trại', icon: 'camera' as IconName, section: 'production' as const }]
+        ? [
+          { to: '/farming-areas', label: 'Vùng trồng', icon: 'pin' as IconName, section: 'production' as const },
+          { to: '/add-event', label: 'Nhật ký canh tác', shortLabel: 'Nhật ký', icon: 'journal' as IconName, section: 'production' as const },
+          { to: '/cameras', label: 'Giám sát nông trại', icon: 'camera' as IconName, section: 'production' as const },
+          { to: '/disease-detection', label: 'Chẩn đoán bệnh AI', icon: 'disease' as IconName, section: 'production' as const },
+        ]
         : []),
       { to: '/quality-inspections', label: 'Kiểm nghiệm', icon: 'quality', section: 'quality' },
       { to: '/certifications', label: 'Chứng nhận', icon: 'certificate', section: 'quality' },
-      { to: '/supply-chain', label: 'Chuỗi cung ứng', icon: 'supply', section: 'traceability' },
-      { to: '/export', label: 'Xuất báo cáo', shortLabel: 'Báo cáo', icon: 'report', section: 'operations' },
+      { to: '/supply-chain', label: 'Chuỗi cung ứng', icon: 'supply', section: 'quality' },
+      { to: '/export', label: 'Xuất báo cáo', shortLabel: 'Báo cáo', icon: 'report', section: 'system' },
       ...(user?.role === 'admin'
-        ? [{ to: '/admin', label: 'Quản trị', icon: 'settings' as IconName, section: 'system' as const }]
+        ? [{ to: '/admin', label: 'Quản trị hệ thống', icon: 'settings' as IconName, section: 'system' as const }]
         : []),
     ],
     [user?.role]
@@ -281,10 +349,29 @@ const AppShell: React.FC = () => {
     ? location.pathname === '/'
     : location.pathname.startsWith(item.to));
 
+  const workspaceTitle =
+    location.pathname === '/account'
+      ? 'Hồ sơ tài khoản'
+      : location.pathname.startsWith('/products/')
+        ? 'Chi tiết lô nông sản'
+        : currentNavigation?.label || 'AgriTrace';
+
   useEffect(() => {
     setDrawerOpen(false);
     setOpenPanel(null);
+    if (location.pathname === '/products') {
+      const params = new URLSearchParams(location.search);
+      setGlobalSearch(params.get('search') || '');
+    } else {
+      setGlobalSearch('');
+    }
   }, [location.pathname, location.search]);
+
+  useEffect(() => {
+    document.title = workspaceTitle === 'AgriTrace'
+      ? 'AgriTrace - Truy xuất nguồn gốc nông sản'
+      : `${workspaceTitle} · AgriTrace`;
+  }, [workspaceTitle]);
 
   useEffect(() => {
     localStorage.setItem('agritrace.sidebar', sidebarCompact ? 'compact' : 'expanded');
@@ -372,32 +459,9 @@ const AppShell: React.FC = () => {
           </button>
         </div>
 
-        <div className="agr-sidebar__scroll">{renderNavigation(true)}</div>
+        <div className="agr-sidebar__scroll">{renderNavigation(drawerOpen)}</div>
 
         <div className="agr-sidebar__footer">
-          <div className="agr-sidebar-user">
-            <span className="agr-avatar agr-avatar--sidebar" aria-hidden="true">
-              {user?.avatar ? (
-                <img
-                  alt=""
-                  src={user.avatar}
-                  onError={(event) => {
-                    event.currentTarget.onerror = null;
-                    event.currentTarget.src = '/uploads/sample-media/default-avatar.svg';
-                  }}
-                />
-              ) : initialsFromName(user?.name)}
-            </span>
-            <span className="agr-sidebar-user__copy">
-              <strong>{user?.name || 'Người dùng AgriTrace'}</strong>
-              <small>{roleLabel(user?.role)}</small>
-            </span>
-          </div>
-
-          <button className="agr-sidebar-action agr-sidebar-action--logout" onClick={handleLogout} type="button">
-            <Icon name="logout" size={19} />
-            <span>Đăng xuất</span>
-          </button>
           <button
             aria-label={sidebarCompact ? 'Mở rộng thanh điều hướng' : 'Thu gọn thanh điều hướng'}
             aria-pressed={sidebarCompact}
@@ -405,8 +469,12 @@ const AppShell: React.FC = () => {
             onClick={() => setSidebarCompact((value) => !value)}
             type="button"
           >
-            <Icon name="collapse" size={19} />
-            <span>Thu gọn menu</span>
+            <Icon name="collapse" size={18} />
+            <span>{sidebarCompact ? 'Mở rộng' : 'Thu gọn menu'}</span>
+          </button>
+          <button className="agr-sidebar-action agr-sidebar-action--logout" onClick={handleLogout} type="button">
+            <Icon name="logout" size={18} />
+            <span>Đăng xuất</span>
           </button>
         </div>
       </aside>
@@ -438,7 +506,7 @@ const AppShell: React.FC = () => {
 
           <div className="agr-topbar__context" aria-live="polite">
             <span>Không gian làm việc</span>
-            <strong>{currentNavigation?.label || 'AgriTrace'}</strong>
+            <strong>{workspaceTitle}</strong>
           </div>
 
           <form className="agr-search" onSubmit={handleSearch} role="search">
@@ -461,13 +529,16 @@ const AppShell: React.FC = () => {
             <button
               aria-expanded={openPanel === 'notifications'}
               aria-haspopup="dialog"
-              aria-label="Thông báo, có 3 thông báo mới"
+              aria-label={`Thông báo${unreadCount ? `, ${unreadCount} chưa đọc` : ''}`}
               className="agr-topbar-button agr-topbar-button--notification"
-              onClick={() => setOpenPanel((value) => value === 'notifications' ? null : 'notifications')}
+              onClick={() => {
+                setOpenPanel((value) => value === 'notifications' ? null : 'notifications');
+                void loadNotifications();
+              }}
               type="button"
             >
               <Icon name="bell" size={22} />
-              <span>3</span>
+              {unreadCount > 0 && <span>{unreadCount > 99 ? '99+' : unreadCount}</span>}
             </button>
             <button
               aria-expanded={openPanel === 'help'}
@@ -487,7 +558,11 @@ const AppShell: React.FC = () => {
               onClick={() => setOpenPanel((value) => value === 'user' ? null : 'user')}
               type="button"
             >
-              <span className="agr-avatar">{initialsFromName(user?.name)}</span>
+              <span className="agr-avatar">
+                {user?.avatar && !avatarFailed ? (
+                  <img alt="" src={user.avatar} onError={() => setAvatarFailed(true)} />
+                ) : initialsFromName(user?.name)}
+              </span>
               <span className="agr-user-button__copy">
                 <strong>{user?.name || 'Người dùng'}</strong>
                 <small>{roleLabel(user?.role)}</small>
@@ -498,39 +573,60 @@ const AppShell: React.FC = () => {
             {openPanel === 'notifications' && (
               <section className="agr-popover agr-popover--notifications" role="dialog" aria-label="Thông báo">
                 <header>
-                  <div><strong>Thông báo</strong><small>3 mục cần bạn chú ý</small></div>
-                  <span className="agr-popover__count">3 mới</span>
+                  <div><strong>Thông báo</strong><small>{unreadCount ? `${unreadCount} thông báo chưa đọc` : 'Thông báo của bạn'}</small></div>
+                  {unreadCount > 0 && (
+                    <button
+                      className="agr-popover__mark-all"
+                      onClick={() => void markAllNotificationsRead()}
+                      type="button"
+                    >
+                      Đọc tất cả
+                    </button>
+                  )}
                 </header>
-                <div className="agr-notification-list">
-                  <Link to="/certifications">
-                    <span className="agr-notification-list__icon agr-notification-list__icon--danger">!</span>
-                    <span><strong>3 chứng nhận sắp hết hạn</strong><small>Cần gia hạn trong vòng 7 ngày</small></span>
-                  </Link>
-                  <Link to="/add-event">
-                    <span className="agr-notification-list__icon agr-notification-list__icon--warning">!</span>
-                    <span><strong>2 lô cần cập nhật nhật ký</strong><small>Hoạt động gần nhất đã quá 5 ngày</small></span>
-                  </Link>
-                  <Link to="/quality-inspections">
-                    <span className="agr-notification-list__icon agr-notification-list__icon--danger">!</span>
-                    <span><strong>1 phiếu kiểm nghiệm cần xử lý</strong><small>Kết quả không đạt tiêu chuẩn</small></span>
-                  </Link>
-                </div>
+                {notificationsLoading ? <p role="status">Đang tải thông báo...</p>
+                  : notificationsError ? <p role="alert">Không tải được thông báo. <button type="button" onClick={() => void loadNotifications()}>Thử lại</button></p>
+                  : notifications.length === 0 ? <p>Chưa có thông báo.</p>
+                  : <div className="agr-notification-list">
+                    {notifications.map((notification) => (
+                      <button
+                        className={notification.isRead ? 'is-read' : ''}
+                        key={notification._id}
+                        onClick={() => void openNotification(notification)}
+                        type="button"
+                      >
+                        <span className={`agr-notification-list__icon agr-notification-list__icon--${notification.type}`}><Icon name="bell" size={16} /></span>
+                        <span><strong>{notification.title}</strong><small>{notification.message}</small></span>
+                      </button>
+                    ))}
+                  </div>}
               </section>
             )}
 
             {openPanel === 'help' && (
               <section className="agr-popover agr-popover--help" role="dialog" aria-label="Trợ giúp nhanh">
                 <header><div><strong>Trợ giúp nhanh</strong><small>Bắt đầu với AgriTrace</small></div></header>
-                <p>Tìm lô bằng mã hoặc tên sản phẩm, sau đó cập nhật nhật ký để hoàn thiện hồ sơ truy xuất.</p>
-                <Link className="agr-popover__action" to="/add-event">Ghi nhật ký canh tác</Link>
-                <Link className="agr-popover__action" to="/export">Xuất báo cáo truy xuất</Link>
+                <p>
+                  {user?.role === 'consumer'
+                    ? 'Tra cứu lô nông sản theo tên hoặc mã lô, xem chứng nhận, kiểm nghiệm chất lượng và hành trình chuỗi cung ứng.'
+                    : 'Tìm lô bằng mã hoặc tên sản phẩm, sau đó cập nhật nhật ký để hoàn thiện hồ sơ truy xuất.'}
+                </p>
+                {user?.role !== 'consumer' && (
+                  <Link className="agr-popover__action" to="/add-event">Ghi nhật ký canh tác</Link>
+                )}
+                <Link className="agr-popover__action" to="/products">Xem danh sách lô nông sản</Link>
+                <Link className="agr-popover__action" to="/export">Xuất hồ sơ & mã QR</Link>
               </section>
             )}
 
             {openPanel === 'user' && (
               <section className="agr-popover agr-popover--user" role="menu" aria-label="Menu tài khoản">
                 <header>
-                  <span className="agr-avatar agr-avatar--large">{initialsFromName(user?.name)}</span>
+                  <span className="agr-avatar agr-avatar--large">
+                    {user?.avatar && !avatarFailed ? (
+                      <img alt="" src={user.avatar} onError={() => setAvatarFailed(true)} />
+                    ) : initialsFromName(user?.name)}
+                  </span>
                   <div><strong>{user?.name || 'Người dùng'}</strong><small>{user?.email || roleLabel(user?.role)}</small></div>
                 </header>
                 <Link role="menuitem" to="/account"><Icon name="settings" size={18} />Hồ sơ tài khoản</Link>
@@ -583,32 +679,53 @@ const DiseaseDetectionRoute: React.FC = () => {
   return user?.role === 'consumer' ? (
     <Navigate to="/" replace />
   ) : (
-    <Navigate to="/cameras?mode=plant-disease" replace />
+    <DiseaseDetectionPage />
   );
+};
+
+const StaffRoute: React.FC = () => {
+  const { user } = useAuth();
+  return user?.role === 'consumer' ? <Navigate to="/" replace /> : <Outlet />;
+};
+
+const ProductDetailRoute: React.FC = () => {
+  const { user } = useAuth();
+  const { productId } = useParams();
+  return user?.role === 'consumer'
+    ? <Navigate to={`/trace/${productId}`} replace />
+    : <ProductDetailPage />;
+};
+
+const AdminRoute: React.FC = () => {
+  const { user } = useAuth();
+  return user?.role === 'admin' ? <AdminPage /> : <Navigate to="/" replace />;
 };
 
 const AppRoutes: React.FC = () => (
   <Suspense fallback={<div className={'agri-route-loader'} role={'status'} aria-live={'polite'}><span />{'\u0110ang t\u1ea3i giao di\u1ec7n...'}</div>}>
     <Routes>
     <Route path="/login" element={<LoginPage />} />
+    <Route path="/trace" element={<TraceDetailPage />} />
     <Route path="/trace/:productId" element={<TraceDetailPage />} />
 
     <Route element={<ProtectedRoute />}>
       <Route element={<AppShell />}>
         <Route index element={<OverviewPage />} />
         <Route path="/products" element={<ProductDashboardRoute />} />
-        <Route path="/products/:productId" element={<ProductDetailPage />} />
+        <Route path="/products/:productId" element={<ProductDetailRoute />} />
         <Route path="/account" element={<AccountPage />} />
-        <Route path="/add-event" element={<JournalPage />} />
-        <Route path="/farming-areas" element={<FarmingAreaPage />} />
         <Route path="/supply-chain" element={<SupplyChainPage />} />
         <Route path="/certifications" element={<CertificationPage />} />
         <Route path="/disease-detection" element={<DiseaseDetectionRoute />} />
-        <Route path="/cameras" element={<CameraPage />} />
-        <Route path="/design-lab" element={<DesignLabPage />} />
         <Route path="/quality-inspections" element={<QualityInspectionPage />} />
         <Route path="/export" element={<ExportPage />} />
-        <Route path="/admin" element={<AdminPage />} />
+        <Route path="/admin" element={<AdminRoute />} />
+        <Route element={<StaffRoute />}>
+          <Route path="/add-event" element={<JournalPage />} />
+          <Route path="/journal" element={<Navigate to="/add-event" replace />} />
+          <Route path="/farming-areas" element={<FarmingAreaPage />} />
+          <Route path="/cameras" element={<CameraPage />} />
+        </Route>
       </Route>
     </Route>
 

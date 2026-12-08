@@ -7,7 +7,12 @@ interface AuthContextType {
   token: string | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (data: { name: string; email: string; password: string }) => Promise<void>;
+  register: (data: {
+    first_name: string;
+    last_name: string;
+    email: string;
+    password: string;
+  }) => Promise<void>;
   updateUser: (user: User) => void;
   logout: () => void;
   isAuthenticated: boolean;
@@ -21,17 +26,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const savedToken = localStorage.getItem('token');
     const savedUser = localStorage.getItem('user');
     if (savedToken && savedUser) {
-      setToken(savedToken);
       try {
-        setUser(JSON.parse(savedUser));
+        const parsedUser = JSON.parse(savedUser) as User;
+        if (
+          !parsedUser ||
+          typeof parsedUser.email !== 'string' ||
+          !['admin', 'manager', 'farmer', 'consumer'].includes(parsedUser.role)
+        ) {
+          throw new Error('Invalid saved user');
+        }
+        setToken(savedToken);
+        setUser(parsedUser);
+
+        axiosClient
+          .get<{ user?: User }>('/auth/me')
+          .then((res) => {
+            if (!active) return;
+            const fresh = res.data?.user;
+            if (
+              fresh &&
+              typeof fresh.email === 'string' &&
+              ['admin', 'manager', 'farmer', 'consumer'].includes(fresh.role)
+            ) {
+              localStorage.setItem('user', JSON.stringify(fresh));
+              setUser(fresh);
+            }
+          })
+          .catch((err) => {
+            if (!active) return;
+            if (err?.response?.status === 401) {
+              localStorage.removeItem('token');
+              localStorage.removeItem('user');
+              setToken(null);
+              setUser(null);
+            }
+          });
       } catch {
+        localStorage.removeItem('token');
         localStorage.removeItem('user');
       }
+    } else if (savedToken || savedUser) {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
     }
     setLoading(false);
+    return () => {
+      active = false;
+    };
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -43,14 +88,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(data.user);
   }, []);
 
-  const register = useCallback(async (body: { name: string; email: string; password: string }) => {
-    const response = await axiosClient.post<AuthResponse>('/auth/register', body);
-    const data = (response.data || response) as AuthResponse;
-    localStorage.setItem('token', data.token);
-    localStorage.setItem('user', JSON.stringify(data.user));
-    setToken(data.token);
-    setUser(data.user);
-  }, []);
+  const register = useCallback(
+    async (body: { first_name: string; last_name: string; email: string; password: string }) => {
+      const response = await axiosClient.post<AuthResponse>('/auth/register', body);
+      const data = (response.data || response) as AuthResponse;
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('user', JSON.stringify(data.user));
+      setToken(data.token);
+      setUser(data.user);
+    },
+    []
+  );
 
   const logout = useCallback(() => {
     localStorage.removeItem('token');
@@ -66,7 +114,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <AuthContext.Provider
-      value={{ user, token, loading, login, register, updateUser, logout, isAuthenticated: !!token }}
+      value={{ user, token, loading, login, register, updateUser, logout, isAuthenticated: !!token && !!user }}
     >
       {children}
     </AuthContext.Provider>

@@ -108,3 +108,127 @@
 
   .trace-public-page { padding: 12px; }
 }
+
+.cert-eyebrow {
+  display: block;
+  color: #2f855a;
+  font-size: 12px;
+  font-weight: 850;
+  letter-spacing: .12em;
+}
+.cert-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.cert-stats article {
+  padding: 15px 16px;
+  border: 1px solid #dfe7e2;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(18, 55, 36, .04);
+}
+.cert-stats span {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: #6c7a72;
+}
+.cert-stats strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 24px;
+  line-height: 1.1;
+  color: #14241b;
+}
+.cert-stats article.is-good strong { color: #166534; }
+.cert-stats article.is-warn strong { color: #b45309; }
+.cert-stats article.is-danger strong { color: #b91c1c; }
+
+.cert-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.cert-notice.is-error { background: #fff5f5; border: 1px solid #fecaca; color: #b91c1c; }
+.cert-notice.is-success { background: #f2fbf5; border: 1px solid #bde5ca; color: #1f7045; }
+.cert-notice button { border: 0; background: transparent; color: inherit; font-size: 18px; cursor: pointer; }
+
+.cert-toolbar {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.5fr) minmax(150px, 1fr) minmax(150px, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.cert-toolbar input,
+.cert-toolbar select {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #d5e2da;
+  border-radius: 10px;
+  background: #fff;
+  color: #17352a;
+  font-size: 13px;
+}
+.cert-mobile-cards { display: none; }
+
+@media (max-width: 760px) {
+  .cert-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cert-toolbar { grid-template-columns: 1fr; }
+  .cert-desktop-table { display: none; }
+  .cert-mobile-cards { display: grid; gap: 10px; }
+  .cert-mobile-card {
+    padding: 14px;
+    border: 1px solid #dfe7e2;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 4px 14px rgba(18, 55, 36, .05);
+    display: grid;
+    gap: 10px;
+  }
+  .cert-mobile-card__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .cert-mobile-card__type {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #eef7f1;
+    color: #0f6845;
+    font-size: 11.5px;
+    font-weight: 750;
+  }
+  .cert-mobile-card__status {
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 750;
+  }
+  .cert-mobile-card h3 { margin: 0; font-size: 15px; color: #14241b; }
+  .cert-mobile-card dl { display: grid; gap: 6px; margin: 0; padding: 10px; border-radius: 10px; background: #f7faf8; }
+  .cert-mobile-card dl div { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+  .cert-mobile-card dt { color: #6c7a72; flex-shrink: 0; }
+  .cert-mobile-card dd { margin: 0; font-weight: 650; color: #1f392c; text-align: right; }
+  .cert-mobile-card dd.is-mono { font-family: var(--agri-font-mono, monospace); }
+  .cert-mobile-card__actions { display: flex; gap: 8px; }
+  .cert-mobile-card__actions button {
+    flex: 1;
+    min-height: 38px;
+    border: 1px solid #cce3d5;
+    border-radius: 9px;
+    background: #eef7f1;
+    color: #0f6845;
+    font-size: 12.5px;
+    font-weight: 750;
+    cursor: pointer;
+  }
+  .cert-mobile-card__actions button.is-danger {
+    border-color: #fecaca;
+    background: #fff5f5;
+    color: #b91c1c;
+  }
+}

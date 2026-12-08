@@ -52,6 +52,28 @@ export interface SystemHealth {
   timestamp: string;
 }
 
+export interface AuditLogItem {
+  _id: string;
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'RETRY' | 'LOGIN' | 'LOGOUT' | 'REGISTER';
+  entity: string;
+  entityId?: string;
+  actor?: { _id?: string; first_name?: string; last_name?: string; email?: string };
+  actorEmail: string;
+  ipAddress?: string;
+  metadata?: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface PaginatedAuditLogs {
+  logs: AuditLogItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    pages: number;
+  };
+}
+
 export const adminApi = {
   getDashboard: () =>
     axiosClient.get<{ stats: DashboardStats }>('/admin/dashboard'),
@@ -70,4 +92,10 @@ export const adminApi = {
 
   getHealth: () =>
     axiosClient.get<SystemHealth>('/admin/health'),
+
+  getAuditLogs: (params?: { page?: number; limit?: number; entity?: string; action?: string }) =>
+    axiosClient.get<PaginatedAuditLogs>('/audit-logs', { params }),
+
+  checkExpiringCertifications: () =>
+    axiosClient.post<{ expiredUpdated?: number; checked: number; notified: number }>('/notifications/check-expiring-certifications'),
 };

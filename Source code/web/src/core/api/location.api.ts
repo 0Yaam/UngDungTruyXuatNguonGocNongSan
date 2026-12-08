@@ -20,7 +20,7 @@ const buildHeaders = () =>
 
 const normalizeSuggestion = (item: any): LocationSuggestion => ({
   id: item.place_id?.toString() || `${item.lat}-${item.lon}`,
-  name: item.name || item.display_name?.split(',')[0] || 'Vi tri da tim thay',
+  name: item.name || item.display_name?.split(',')[0] || 'Vị trí đã tìm thấy',
   displayName: item.display_name || '',
   coordinates: {
     lat: Number(item.lat),
@@ -56,7 +56,7 @@ export const locationApi = {
     );
 
     if (!response.ok) {
-      throw new Error('Khong the tim vi tri luc nay');
+      throw new Error('Không thể tìm vị trí lúc này');
     }
 
     const payload = await response.json();
@@ -95,7 +95,7 @@ export const locationApi = {
     );
 
     if (!response.ok) {
-      throw new Error('Khong the lay dia chi tu toa do');
+      throw new Error('Không thể lấy địa chỉ từ tọa độ');
     }
 
     const payload = await response.json();

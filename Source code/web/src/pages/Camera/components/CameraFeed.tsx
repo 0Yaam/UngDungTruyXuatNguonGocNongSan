@@ -13,13 +13,35 @@ interface FrameSize {
   height: number;
 }
 
+const parseSafeHttpUrl = (value?: string): string | null => {
+  if (!value) return null;
+  try {
+    const parsed = new URL(value.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+};
+
 const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTaskKey }) => {
   const frameRef = useRef<HTMLDivElement>(null);
   const [analysis, setAnalysis] = useState<Pick<CameraTaskRun, 'status' | 'confidence' | 'result'>>();
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState('');
   const [frameSize, setFrameSize] = useState<FrameSize>({ width: 0, height: 0 });
-  const playbackUrl = camera.stream_urls?.webrtc || camera.playback_url;
+  const [phoneLiveOnline, setPhoneLiveOnline] = useState(camera.status === 'online');
+  const playbackUrl =
+    camera.source_type === 'mediamtx'
+      ? (camera.stream_urls?.webrtc || camera.playback_url)
+      : camera.playback_url;
+  const isPhoneCamera =
+    camera.source_type === 'phone' ||
+    camera.playback_url.trim().toLowerCase().startsWith('phone://');
+  const safePlaybackUrl = useMemo(() => parseSafeHttpUrl(playbackUrl), [playbackUrl]);
+
+  useEffect(() => {
+    setPhoneLiveOnline(camera.status === 'online');
+  }, [camera._id, camera.status]);
 
   useEffect(() => {
     const element = frameRef.current;
@@ -32,40 +54,60 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
   }, []);
 
   useEffect(() => {
-    const phoneOffline =
-      camera.source_type === 'phone' && camera.status === 'offline';
+    const phoneOffline = isPhoneCamera && !phoneLiveOnline && camera.status === 'offline';
 
     if (!aiTaskKey || compact || phoneOffline) {
       setAnalysis(undefined);
       setAnalyzing(false);
       setAnalysisError(
         phoneOffline && aiTaskKey
-          ? 'Điện thoại camera đang mất kết nối; hãy mở chế độ phát camera rồi thử lại.'
+          ? 'Camera điện thoại đang ngoại tuyến. Hãy mở ứng dụng phát camera hoặc tải ảnh lên ở bảng bên phải.'
           : ''
       );
       return;
     }
     let stopped = false;
+    let paused = false;
     let timer: number | undefined;
+    let consecutiveErrors = 0;
+
     const detect = async () => {
-      if (stopped) return;
+      if (stopped || paused) return;
       setAnalyzing(true);
       try {
         const response = await cameraApi.preview(camera._id, aiTaskKey);
         if (!stopped) {
+          consecutiveErrors = 0;
           setAnalysis(response.data.analysis);
           setAnalysisError('');
         }
       } catch (error: any) {
-        if (!stopped) setAnalysisError(error?.response?.data?.msg || 'Không thể phân tích frame hiện tại.');
+        if (!stopped) {
+          consecutiveErrors += 1;
+          const status = error?.response?.status;
+          const msg =
+            error?.response?.data?.message ||
+            error?.response?.data?.msg ||
+            'Không thể phân tích khung hình hiện tại.';
+          if (status === 400 || status === 403 || status === 404 || consecutiveErrors >= 3) {
+            paused = true;
+            setAnalysisError(`${msg} (Đã tạm dừng tự động quét)`);
+            setAnalyzing(false);
+            return;
+          }
+          setAnalysisError(msg);
+        }
       } finally {
         if (!stopped) {
           setAnalyzing(false);
-          timer = window.setTimeout(detect, 1800);
+          if (!paused && consecutiveErrors < 3) {
+            const nextDelay = consecutiveErrors === 0 ? 2200 : consecutiveErrors * 4500;
+            timer = window.setTimeout(detect, nextDelay);
+          }
         }
       }
     };
-    timer = window.setTimeout(detect, 250);
+    timer = window.setTimeout(detect, 300);
     return () => {
       stopped = true;
       if (timer) window.clearTimeout(timer);
@@ -73,9 +115,10 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
   }, [
     aiTaskKey,
     camera._id,
-    camera.source_type,
     camera.status,
     compact,
+    isPhoneCamera,
+    phoneLiveOnline,
   ]);
 
   const detections = analysis?.result?.detections || [];
@@ -90,17 +133,29 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
   }, [frameSize, sourceHeight, sourceWidth]);
 
   let media: React.ReactNode;
-  if (camera.source_type === 'phone' || camera.playback_url.startsWith('phone://')) {
-    media = <PhoneCameraPlayer streamUrl={camera.playback_url} name={camera.name} />;
-  } else if (camera.source_type === 'mjpeg' || /\.(jpe?g|png)(\?|$)/i.test(camera.playback_url)) {
-    media = <img className="camera-live-media" src={playbackUrl} alt={`Camera ${camera.name}`} />;
+  if (isPhoneCamera) {
+    media = (
+      <PhoneCameraPlayer
+        streamUrl={camera.playback_url}
+        name={camera.name}
+        onOnlineChange={setPhoneLiveOnline}
+      />
+    );
+  } else if (!safePlaybackUrl) {
+    media = (
+      <div className="camera-live-media" style={{ display: 'grid', placeItems: 'center', color: '#e5e7eb', background: '#111827', padding: 16, textAlign: 'center' }}>
+        Đường dẫn luồng camera không hợp lệ.
+      </div>
+    );
+  } else if (camera.source_type === 'mjpeg' || /\.(jpe?g|png)(\?|$)/i.test(safePlaybackUrl)) {
+    media = <img className="camera-live-media" src={safePlaybackUrl} alt={`Camera ${camera.name}`} />;
   } else if (camera.source_type === 'hls') {
-    media = <video className="camera-live-media" src={playbackUrl} controls autoPlay muted playsInline />;
+    media = <video className="camera-live-media" src={safePlaybackUrl} controls autoPlay muted playsInline />;
   } else {
     media = (
       <iframe
         className="camera-live-media"
-        src={playbackUrl}
+        src={safePlaybackUrl}
         title={camera.name}
         loading={compact ? 'lazy' : 'eager'}
         allow="autoplay; fullscreen; picture-in-picture"
@@ -114,7 +169,14 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ camera, compact = false, aiTask
       {aiTaskKey && !compact && (
         <div className="camera-detection-layer" aria-live="polite">
           <span className={`camera-detection-state${analysisError ? ' is-error' : ''}`}>
-            {analysisError || (analyzing ? 'AI đang quét frame…' : detections.length ? `${detections.length} vùng được phát hiện` : 'MobileNet đang dự phòng')}
+            {analysisError ||
+              (analyzing
+                ? 'AI đang quét khung hình…'
+                : detections.length
+                  ? `${detections.length} vùng được phát hiện`
+                  : topDisease
+                    ? 'Đã phân loại khung hình'
+                    : 'Sẵn sàng phân tích khung hình')}
           </span>
           {detections.map((detection, index) => (
             <div

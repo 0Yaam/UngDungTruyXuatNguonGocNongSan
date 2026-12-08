@@ -22,7 +22,9 @@
     "@types/react-dom": "^18.3.0"
   },
   "scripts": {
+    "prestart": "node -e \"require('fs').cpSync('node_modules/@designcodeio/threeui/lib-dist/assets/landing-pages/inner-green-assets','public/inner-green-assets',{recursive:true})\"",
     "start": "react-scripts start",
+    "prebuild": "npm run prestart",
     "build": "react-scripts build",
     "check:ui": "node scripts/check-ui-refinement.js"
   },

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import AgriLivingScene from '../../components/visual/AgriLivingScene';
 import { certificationApi } from '../../core/api/certification.api';
+import { farmingAreaApi } from '../../core/api/farmingArea.api';
 import { productApi } from '../../core/api/product.api';
 import { qualityInspectionApi } from '../../core/api/qualityInspection.api';
 import { supplyChainApi } from '../../core/api/supplyChain.api';
+import { useAuth } from '../../core/hooks/useAuth';
 import type { Product, QualityInspection, SupplyChainRecord } from '../../core/types';
 import type { Certification } from '../../core/api/certification.api';
 import './OverviewPage.css';
@@ -44,6 +45,7 @@ const productName = (recordProduct: SupplyChainRecord['product']) =>
 const productChartColors = ['#138a56', '#2563eb', '#f59e0b', '#0f766e', '#dc2626', '#7c3aed', '#64748b'];
 
 const OverviewPage: React.FC = () => {
+  const { user } = useAuth();
   const [data, setData] = useState<OverviewData>({
     products: [],
     certifications: [],
@@ -52,6 +54,7 @@ const OverviewPage: React.FC = () => {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [retryCount, setRetryCount] = useState(0);
   const [productChartFilter, setProductChartFilter] = useState('all');
 
   useEffect(() => {
@@ -60,23 +63,58 @@ const OverviewPage: React.FC = () => {
     const load = async () => {
       setLoading(true);
       setError('');
-      const [productsRes, certsRes, inspectionsRes, recordsRes] = await Promise.allSettled([
-        productApi.getAll(),
+      const isFarmer = user?.role === 'farmer';
+      const currentUserId = user?._id || user?.userId || '';
+      const [productsRes, certsRes, inspectionsRes, recordsRes, areasRes] = await Promise.allSettled([
+        isFarmer ? productApi.getMine() : productApi.getAll(),
         certificationApi.getAll(),
         qualityInspectionApi.getAll(),
         supplyChainApi.getRecords(),
+        isFarmer ? farmingAreaApi.getMyAreas() : Promise.resolve({ data: { farmingAreas: [] } }),
       ]);
 
       if (!mounted) return;
-      if (productsRes.status === 'rejected') {
-        setError(productsRes.reason?.message || 'Không tải được dữ liệu tổng quan.');
+      if ([productsRes, certsRes, inspectionsRes, recordsRes].every((result) => result.status === 'rejected')) {
+        setError('Không tải được dữ liệu tổng quan. Vui lòng thử lại.');
+        setLoading(false);
+        return;
       }
 
+      const loadedProducts = productsRes.status === 'fulfilled' ? productsRes.value.data.products || [] : [];
+      const ownedIds = new Set(loadedProducts.map((item) => item._id));
+      const ownedAreaIds = new Set(
+        areasRes.status === 'fulfilled'
+          ? (areasRes.value.data.farmingAreas || []).map((area: { _id: string }) => area._id)
+          : []
+      );
+      const allCerts = certsRes.status === 'fulfilled' ? certsRes.value.data.certifications || [] : [];
+      const scopedCerts = isFarmer
+        ? allCerts.filter((cert) => {
+            const areaId = typeof cert.farming_area === 'string' ? cert.farming_area : cert.farming_area?._id;
+            const holderId = typeof (cert as any).holder === 'string' ? (cert as any).holder : (cert as any).holder?._id;
+            return (areaId && ownedAreaIds.has(areaId)) || (currentUserId && holderId === currentUserId);
+          })
+        : allCerts;
+      const allInspections = inspectionsRes.status === 'fulfilled' ? inspectionsRes.value.data.inspections || [] : [];
+      const scopedInspections = isFarmer
+        ? allInspections.filter((insp) => {
+            const pId = typeof insp.product === 'string' ? insp.product : insp.product?._id;
+            return pId ? ownedIds.has(pId) : false;
+          })
+        : allInspections;
+      const allRecords = recordsRes.status === 'fulfilled' ? recordsRes.value.data.records || [] : [];
+      const scopedRecords = isFarmer
+        ? allRecords.filter((rec) => {
+            const pId = typeof rec.product === 'string' ? rec.product : rec.product?._id;
+            return pId ? ownedIds.has(pId) : false;
+          })
+        : allRecords;
+
       setData({
-        products: productsRes.status === 'fulfilled' ? productsRes.value.data.products : [],
-        certifications: certsRes.status === 'fulfilled' ? certsRes.value.data.certifications : [],
-        inspections: inspectionsRes.status === 'fulfilled' ? inspectionsRes.value.data.inspections : [],
-        records: recordsRes.status === 'fulfilled' ? recordsRes.value.data.records : [],
+        products: loadedProducts,
+        certifications: scopedCerts,
+        inspections: scopedInspections,
+        records: scopedRecords,
       });
       setLoading(false);
     };
@@ -85,7 +123,7 @@ const OverviewPage: React.FC = () => {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [retryCount, user?.role, user?._id, user?.userId]);
 
   const metrics = useMemo(() => {
     const active = data.products.filter((item) => item.status === 'active').length;
@@ -103,38 +141,42 @@ const OverviewPage: React.FC = () => {
   }, [data]);
 
   const statusDistribution = useMemo(() => {
-    return (Object.keys(statusLabel) as Product['status'][]).map((status) => ({
+    const keys = (Object.keys(statusLabel) as Product['status'][]).filter(
+      (status) => !(user?.role === 'consumer' && status === 'draft')
+    );
+    return keys.map((status) => ({
       status,
       label: statusLabel[status],
       count: data.products.filter((item) => item.status === status).length,
     }));
-  }, [data.products]);
+  }, [data.products, user?.role]);
 
   const urgentItems = useMemo(() => {
-    const lowInventory = data.products.filter((item) => {
-      const initial = item.initial_quantity || 0;
-      const current = item.current_quantity || 0;
-      return initial > 0 && current / initial <= 0.2;
-    });
-    const expiringCerts = data.certifications.filter((item) => {
+    const isConsumer = user?.role === 'consumer';
+    const recalledProducts = data.products.filter((item) => item.status === 'recalled');
+    const lowInventory = isConsumer
+      ? []
+      : data.products.filter((item) => {
+          const initial = item.initial_quantity || 0;
+          const current = item.current_quantity || 0;
+          return item.status === 'active' && initial > 0 && current / initial <= 0.2;
+        });
+    const expiringOrExpiredCerts = data.certifications.filter((item) => {
+      if (item.status === 'revoked') return false;
       const days = daysUntil(item.expiry_date);
-      return item.status === 'valid' && days >= 0 && days <= 30;
+      return item.status === 'expired' || days <= 30;
     });
     const failedInspections = data.inspections.filter((item) => item.result === 'failed');
-    const recalls = data.records.filter((item) => item.operation_type === 'RECALL' && item.status !== 'COMPLETED');
+    const activeRecalls = data.records.filter(
+      (item) => item.operation_type === 'RECALL' && !['COMPLETED', 'CANCELLED'].includes(item.status)
+    );
 
     return [
-      ...lowInventory.slice(0, 2).map((item) => ({
-        tone: 'warning',
-        title: `${item.name} sắp hết tồn`,
-        detail: `Còn ${item.current_quantity || 0} ${item.unit || 'kg'} trong kho`,
-        to: `/products/${item._id}`,
-      })),
-      ...expiringCerts.slice(0, 2).map((item) => ({
-        tone: 'warning',
-        title: `${item.name} sắp hết hạn`,
-        detail: `Hết hạn ngày ${formatDate(item.expiry_date)}`,
-        to: '/certifications',
+      ...recalledProducts.slice(0, 2).map((item) => ({
+        tone: 'danger',
+        title: `Lô "${item.name}" đã thu hồi`,
+        detail: 'Sản phẩm đang ở trạng thái thu hồi, cần kiểm tra nguồn gốc trước khi sử dụng',
+        to: isConsumer ? `/trace/${item._id}` : `/products/${item._id}`,
       })),
       ...failedInspections.slice(0, 2).map((item) => ({
         tone: 'danger',
@@ -142,14 +184,30 @@ const OverviewPage: React.FC = () => {
         detail: item.summary || 'Cần xem lại chỉ tiêu kiểm nghiệm',
         to: '/quality-inspections',
       })),
-      ...recalls.slice(0, 2).map((item) => ({
+      ...activeRecalls.slice(0, 2).map((item) => ({
         tone: 'danger',
         title: item.title || 'Lô đang thu hồi',
         detail: item.recall_reason || productName(item.product),
         to: '/supply-chain',
       })),
+      ...lowInventory.slice(0, 2).map((item) => ({
+        tone: 'warning',
+        title: `${item.name} sắp hết tồn`,
+        detail: `Còn ${item.current_quantity || 0} ${item.unit || 'kg'} trong kho`,
+        to: `/products/${item._id}`,
+      })),
+      ...expiringOrExpiredCerts.slice(0, 2).map((item) => {
+        const days = daysUntil(item.expiry_date);
+        const expired = item.status === 'expired' || days < 0;
+        return {
+          tone: expired ? 'danger' : 'warning',
+          title: `${item.name} ${expired ? 'đã hết hạn' : 'sắp hết hạn'}`,
+          detail: `${expired ? 'Đã hết hạn' : 'Hết hạn'} ngày ${formatDate(item.expiry_date)}`,
+          to: '/certifications',
+        };
+      }),
     ].slice(0, 5);
-  }, [data]);
+  }, [data, user?.role]);
 
   const recentProducts = useMemo(() => {
     return [...data.products]
@@ -235,53 +293,68 @@ const OverviewPage: React.FC = () => {
     );
   }
 
+  if (error) {
+    return (
+      <div className="overview-state" role="alert">
+        <strong>{error}</strong>
+        <button type="button" onClick={() => setRetryCount((count) => count + 1)}>Tải lại dữ liệu</button>
+      </div>
+    );
+  }
+
+  const isConsumer = user?.role === 'consumer';
+  const isFarmer = user?.role === 'farmer';
+
   return (
     <div className="overview-page">
-      <header className="overview-hero">
+      <header className="overview-hero overview-hero--clean">
         <div className="overview-hero__content">
           <div>
-            <p className="overview-eyebrow">Bảng điều hành</p>
+            <p className="overview-eyebrow">
+              {isConsumer ? 'Không gian tra cứu' : isFarmer ? 'Không gian nông hộ' : 'Bảng điều hành'}
+            </p>
             <h1>Tổng quan truy xuất</h1>
-            <p>Theo dõi sức khỏe mùa vụ, chất lượng và hành trình nông sản trong một không gian vận hành thống nhất.</p>
+            <p>
+              {isConsumer
+                ? 'Tra cứu nguồn gốc lô nông sản, chứng nhận vùng trồng, kết quả kiểm nghiệm và hành trình chuỗi cung ứng.'
+                : isFarmer
+                  ? 'Theo dõi các lô nông sản bạn đang quản lý, cập nhật nhật ký canh tác và tiến độ xác thực.'
+                  : 'Theo dõi sức khỏe mùa vụ, chất lượng kiểm nghiệm và hành trình nông sản trong một không gian vận hành thống nhất.'}
+            </p>
           </div>
           <div className="overview-hero__actions">
-            <Link to="/products">Quản lý lô</Link>
-            <Link to="/add-event">Ghi nhật ký</Link>
-          </div>
-        </div>
-        <div className="overview-hero__visual" aria-label="Không gian nông nghiệp số AgriTrace">
-          <AgriLivingScene className="overview-hero__scene" />
-          <div className="overview-hero__visual-copy">
-            <span>Hệ sinh thái nông nghiệp số</span>
-            <strong>Từ vùng trồng đến người tiêu dùng</strong>
-            <small>Minh bạch · Chất lượng · Có thể xác minh</small>
+            <Link to="/products">{isConsumer ? 'Xem lô nông sản' : 'Quản lý lô'}</Link>
+            {!isConsumer && <Link to="/add-event">Ghi nhật ký</Link>}
+            {isConsumer && <Link to="/trace">Tra cứu mã QR</Link>}
           </div>
         </div>
       </header>
 
-      {error && <div className="overview-alert">{error}</div>}
-
       <section className="overview-metrics" aria-label="Chỉ số chính">
-        <article>
-          <span>Tổng số lô</span>
+        <Link className="overview-metric-card" to="/products">
+          <span>{isFarmer ? 'Lô của bạn' : 'Tổng số lô'}</span>
           <strong>{metrics.totalProducts}</strong>
           <small>{metrics.active} lô đang theo dõi</small>
-        </article>
-        <article>
+        </Link>
+        <Link className="overview-metric-card" to="/products?status=completed">
           <span>Đã hoàn thành</span>
           <strong>{metrics.completed}</strong>
           <small>Sẵn sàng phân phối hoặc lưu hồ sơ</small>
-        </article>
-        <article>
+        </Link>
+        <Link className="overview-metric-card" to="/products?chain=verified">
           <span>Xác thực blockchain</span>
           <strong>{metrics.verificationRate}%</strong>
           <small>{metrics.verified} lô đã có mã on-chain</small>
-        </article>
-        <article className={metrics.failedInspections ? 'has-risk' : ''}>
+        </Link>
+        <Link className={`overview-metric-card${metrics.failedInspections ? ' has-risk' : ''}`} to="/quality-inspections">
           <span>Kiểm nghiệm lỗi</span>
           <strong>{metrics.failedInspections}</strong>
-          <small>{metrics.failedInspections ? 'Cần xử lý ngay' : 'Không có lỗi mở'}</small>
-        </article>
+          <small>
+            {metrics.failedInspections
+              ? isConsumer ? 'Xem chi tiết kiểm nghiệm' : 'Cần xử lý ngay'
+              : 'Không có phiếu không đạt'}
+          </small>
+        </Link>
       </section>
 
       <section className="overview-layout">
@@ -326,23 +399,26 @@ const OverviewPage: React.FC = () => {
             <div className="overview-donut" role="img" aria-label="Biểu đồ tròn cơ cấu sản phẩm">
               <svg viewBox="0 0 42 42" aria-hidden="true">
                 <circle className="overview-donut__track" cx="21" cy="21" r="15.9155" />
-                {productChartTotal > 0 && productChartData.map((item, index) => {
-                  const value = (item.count / productChartTotal) * donutCircumference;
-                  const segment = (
-                    <circle
-                      className="overview-donut__segment"
-                      cx="21"
-                      cy="21"
-                      key={item.label}
-                      r="15.9155"
-                      stroke={productChartColors[index % productChartColors.length]}
-                      strokeDasharray={`${value} ${donutCircumference - value}`}
-                      strokeDashoffset={-donutOffset}
-                    />
-                  );
-                  donutOffset += value;
-                  return segment;
-                })}
+                {productChartTotal > 0 && productChartData
+                  .map((item, colorIndex) => ({ ...item, colorIndex }))
+                  .filter((item) => item.count > 0)
+                  .map((item) => {
+                    const value = (item.count / productChartTotal) * donutCircumference;
+                    const segment = (
+                      <circle
+                        className="overview-donut__segment"
+                        cx="21"
+                        cy="21"
+                        key={item.label}
+                        r="15.9155"
+                        stroke={productChartColors[item.colorIndex % productChartColors.length]}
+                        strokeDasharray={`${value} ${donutCircumference - value}`}
+                        strokeDashoffset={-donutOffset}
+                      />
+                    );
+                    donutOffset += value;
+                    return segment;
+                  })}
               </svg>
               <div>
                 <strong>{productChartTotal}</strong>
@@ -391,8 +467,8 @@ const OverviewPage: React.FC = () => {
         <article className="overview-panel">
           <div className="overview-panel-head">
             <div>
-              <span>Cần chú ý</span>
-              <h2>Cảnh báo vận hành</h2>
+              <span>{user?.role === 'consumer' ? 'Lưu ý chất lượng' : 'Cần chú ý'}</span>
+              <h2>{user?.role === 'consumer' ? 'Thông tin cảnh báo' : 'Cảnh báo vận hành'}</h2>
             </div>
             <Link to="/quality-inspections">Xem kiểm nghiệm</Link>
           </div>

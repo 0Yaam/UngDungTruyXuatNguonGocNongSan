@@ -4,20 +4,37 @@ import { borderRadius, spacing, typography } from '../../core/theme';
 interface Props {
   streamUrl: string;
   name: string;
+  onOnlineChange?: (online: boolean) => void;
 }
 
 const pairingKey = (streamUrl: string) =>
   streamUrl.replace(/^phone:\/\//i, '').trim().toUpperCase();
 
-const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
+const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name, onOnlineChange }) => {
   const [frameUrl, setFrameUrl] = useState('');
   const [online, setOnline] = useState(false);
   const [status, setStatus] = useState('Đang kết nối camera...');
   const [disease, setDisease] = useState('');
   const [confidence, setConfidence] = useState<number | null>(null);
   const oldUrlRef = useRef('');
+  const onOnlineChangeRef = useRef(onOnlineChange);
+  onOnlineChangeRef.current = onOnlineChange;
 
   useEffect(() => {
+    const updateOnline = (nextOnline: boolean) => {
+      setOnline(nextOnline);
+      onOnlineChangeRef.current?.(nextOnline);
+    };
+
+    if (oldUrlRef.current) {
+      URL.revokeObjectURL(oldUrlRef.current);
+      oldUrlRef.current = '';
+    }
+    setFrameUrl('');
+    setDisease('');
+    setConfidence(null);
+    updateOnline(false);
+
     const key = pairingKey(streamUrl);
     if (!key) {
       setStatus('Mã camera không hợp lệ');
@@ -27,6 +44,7 @@ const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
     let stopped = false;
     let socket: WebSocket | null = null;
     let retry: number | undefined;
+    let retryDelay = 2000;
 
     const connect = () => {
       if (stopped) return;
@@ -41,7 +59,8 @@ const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
       socket.binaryType = 'arraybuffer';
 
       socket.onopen = () => {
-        if (!stopped) setStatus('Đã kết nối server, đang chờ phone...');
+        retryDelay = 2000;
+        if (!stopped) setStatus('Đã kết nối máy chủ, đang chờ điện thoại phát...');
       };
 
       socket.onmessage = (event) => {
@@ -53,7 +72,7 @@ const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
           if (oldUrlRef.current) URL.revokeObjectURL(oldUrlRef.current);
           oldUrlRef.current = nextUrl;
           setFrameUrl(nextUrl);
-          setOnline(true);
+          updateOnline(true);
           setStatus('LIVE');
           return;
         }
@@ -63,14 +82,15 @@ const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'viewer_ready') {
-            setOnline(Boolean(data.online));
-            setStatus(data.online ? 'LIVE' : 'Camera phone đang offline');
+            const isLive = Boolean(data.online);
+            updateOnline(isLive);
+            setStatus(isLive ? 'LIVE' : 'Camera điện thoại đang ngoại tuyến');
           } else if (data.type === 'camera_online') {
-            setOnline(true);
+            updateOnline(true);
             setStatus('LIVE');
           } else if (data.type === 'camera_offline') {
-            setOnline(false);
-            setStatus('Camera phone đang offline');
+            updateOnline(false);
+            setStatus('Camera điện thoại đang ngoại tuyến');
           } else if (data.type === 'ai_result') {
             const top = Array.isArray(data.candidates) ? data.candidates[0] : null;
             if (top) {
@@ -90,11 +110,17 @@ const PhoneCameraPlayer: React.FC<Props> = ({ streamUrl, name }) => {
         if (!stopped) setStatus('Lỗi kết nối camera');
       };
 
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (stopped) return;
-        setOnline(false);
+        updateOnline(false);
+        if (event.code === 4004) {
+          setStatus('Camera đã bị tắt hoặc không còn tồn tại.');
+          return;
+        }
         setStatus('Mất kết nối, đang thử lại...');
-        retry = window.setTimeout(connect, 1500);
+        const delay = retryDelay;
+        retryDelay = Math.min(retryDelay * 2, 15000);
+        retry = window.setTimeout(connect, delay);
       };
     };
 

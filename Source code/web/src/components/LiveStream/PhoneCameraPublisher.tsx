@@ -15,10 +15,13 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
   const streamRef = useRef<MediaStream>();
   const timerRef = useRef<number>();
   const wakeLockRef = useRef<any>();
+  const mountedRef = useRef(true);
+  const startAttemptRef = useRef(0);
   const [state, setState] = useState<PublisherState>('idle');
   const [message, setMessage] = useState('Sẵn sàng sử dụng camera sau của điện thoại.');
 
   const stop = useCallback(() => {
+    startAttemptRef.current += 1;
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = undefined;
     socketRef.current?.close(1000, 'Publisher stopped');
@@ -27,11 +30,30 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
     streamRef.current = undefined;
     void wakeLockRef.current?.release?.();
     wakeLockRef.current = undefined;
-    setState('idle');
-    setMessage('Đã dừng phát camera.');
+    if (mountedRef.current) {
+      setState('idle');
+      setMessage('Đã dừng phát camera.');
+    }
   }, []);
 
-  useEffect(() => stop, [stop]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stop();
+    };
+  }, [stop]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        stop();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, stop]);
 
   const startFrameLoop = useCallback(() => {
     const video = videoRef.current;
@@ -65,6 +87,8 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
     }
 
     stop();
+    const attempt = ++startAttemptRef.current;
+    const isStale = () => !mountedRef.current || startAttemptRef.current !== attempt;
     setState('connecting');
     setMessage('Đang xin quyền camera và kết nối máy chủ…');
     try {
@@ -76,10 +100,19 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
           height: { ideal: 720 },
         },
       });
+      if (isStale()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
+        if (isStale()) {
+          stream.getTracks().forEach((track) => track.stop());
+          if (streamRef.current === stream) streamRef.current = undefined;
+          return;
+        }
       }
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -88,17 +121,26 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
       );
       socketRef.current = socket;
       socket.onopen = async () => {
+        if (isStale()) {
+          socket.close(1000, 'Publisher stopped');
+          return;
+        }
         setState('live');
         setMessage('Đang phát trực tiếp. Giữ màn hình này mở và hướng camera vào vùng trồng.');
         try {
-          wakeLockRef.current = await (navigator as any).wakeLock?.request?.('screen');
+          const lock = await (navigator as any).wakeLock?.request?.('screen');
+          if (isStale()) {
+            void lock?.release?.();
+            return;
+          }
+          wakeLockRef.current = lock;
         } catch {
           // Trình duyệt có thể từ chối wake lock; stream vẫn tiếp tục khi màn hình sáng.
         }
         startFrameLoop();
       };
       socket.onmessage = (event) => {
-        if (typeof event.data !== 'string') return;
+        if (isStale() || typeof event.data !== 'string') return;
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'error') {
@@ -110,16 +152,26 @@ const PhoneCameraPublisher: React.FC<Props> = ({ cameraCode, cameraName, onClose
         }
       };
       socket.onerror = () => {
+        if (isStale()) return;
         setState('error');
         setMessage('Không kết nối được kênh camera. Kiểm tra API và Tailscale rồi thử lại.');
       };
       socket.onclose = (event) => {
-        if (event.code !== 1000) {
+        if (timerRef.current) {
+          window.clearInterval(timerRef.current);
+          timerRef.current = undefined;
+        }
+        void wakeLockRef.current?.release?.();
+        wakeLockRef.current = undefined;
+        if (event.code !== 1000 && !isStale()) {
+          streamRef.current?.getTracks().forEach((track) => track.stop());
+          streamRef.current = undefined;
           setState('error');
           setMessage(event.reason || 'Kênh camera đã ngắt kết nối.');
         }
       };
     } catch (error: any) {
+      if (isStale()) return;
       stop();
       setState('error');
       setMessage(error?.name === 'NotAllowedError'

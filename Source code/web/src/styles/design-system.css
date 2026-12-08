@@ -8,6 +8,7 @@
   --agri-primary-600: #168252;
   --agri-primary-500: #209d62;
   --agri-primary-400: #42b979;
+  --agri-accent-500: #2ea96c;
   --agri-primary-300: #79d29d;
   --agri-primary-200: #b2e6c7;
   --agri-primary-100: #dcf4e5;
@@ -82,6 +83,7 @@
   --agri-shadow-sm: 0 4px 14px rgba(9, 48, 33, 0.06);
   --agri-shadow-md: 0 14px 38px rgba(9, 48, 33, 0.09);
   --agri-shadow-lg: 0 24px 64px rgba(6, 44, 34, 0.14);
+  --agri-shadow-xl: 0 32px 84px rgba(6, 44, 34, 0.22);
   --agri-shadow-focus: 0 0 0 4px var(--agri-focus);
 
   --agri-container: 1440px;
@@ -97,9 +99,9 @@
 
   --agri-z-dropdown: 30;
   --agri-z-sticky: 40;
-  --agri-z-backdrop: 80;
-  --agri-z-modal: 90;
-  --agri-z-toast: 100;
+  --agri-z-backdrop: 950;
+  --agri-z-modal: 1000;
+  --agri-z-toast: 1100;
 
   /* Compatibility aliases for legacy pages during migration. */
   --agri-950: var(--agri-primary-950);

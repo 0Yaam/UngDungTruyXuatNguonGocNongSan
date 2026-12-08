@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   farmingAreaApi,
   type CreateFarmingAreaData,
@@ -9,6 +9,8 @@ import {
   type Coordinates,
   type LocationSuggestion,
 } from '../../core/api/location.api';
+import { useAuth } from '../../core/hooks/useAuth';
+import useModalA11y from '../../components/ui/useModalA11y';
 import FarmingAreaMap from '../../components/Map/FarmingAreaMap';
 import FarmingAreaMapPicker from '../../components/Map/FarmingAreaMapPicker';
 import {
@@ -24,6 +26,7 @@ interface FarmingAreaFormState {
   address: string;
   areaSize: string;
   description: string;
+  status: 'active' | 'inactive';
   coordinates?: Coordinates;
 }
 
@@ -49,57 +52,68 @@ const emptyForm = (): FarmingAreaFormState => ({
   address: '',
   areaSize: '',
   description: '',
+  status: 'active',
   coordinates: undefined,
 });
 
 const ownerName = (area: FarmingArea) => {
   const first = area.owner?.first_name?.trim() || '';
   const last = area.owner?.last_name?.trim() || '';
-  return `${first} ${last}`.trim() || area.owner?.email || 'Chua cap nhat';
+  return `${first} ${last}`.trim() || area.owner?.email || 'Chưa cập nhật';
 };
 
 const areaText = (value?: number) =>
-  typeof value === 'number' ? `${value.toFixed(value % 1 === 0 ? 0 : 1)} ha` : 'Chua cap nhat';
+  typeof value === 'number' ? `${value.toFixed(value % 1 === 0 ? 0 : 1)} ha` : 'Chưa cập nhật';
 
 const FarmingAreaPage: React.FC = () => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [areas, setAreas] = useState<FarmingArea[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [search, setSearch] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [confirmDeleteArea, setConfirmDeleteArea] = useState<FarmingArea | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  useModalA11y(Boolean(confirmDeleteArea), () => !deletingId && setConfirmDeleteArea(null), '.area-confirm-modal');
   const [formData, setFormData] = useState<FarmingAreaFormState>(emptyForm());
   const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [locationMessage, setLocationMessage] = useState('');
   const searchAbortRef = useRef<AbortController | null>(null);
   const reverseAbortRef = useRef<AbortController | null>(null);
+  const skipNextSearchRef = useRef(false);
 
-  const loadAreas = async () => {
+  const loadAreas = useCallback(async () => {
     setLoading(true);
     setError('');
+    setLoadError('');
     try {
-      const response = await farmingAreaApi.getMyAreas();
-      setAreas(response.data.farmingAreas);
-    } catch (myErr) {
-      try {
-        const response = await farmingAreaApi.getAll();
-        setAreas(response.data.farmingAreas);
-      } catch (err: any) {
-        setError(
-          err?.message || (myErr as any)?.message || 'Khong tai duoc vung trong'
-        );
-      }
+      const response =
+        user?.role === 'farmer'
+          ? await farmingAreaApi.getMyAreas()
+          : await farmingAreaApi.getAll();
+      setAreas(response.data.farmingAreas || []);
+    } catch {
+      setLoadError('Không tải được danh sách vùng trồng. Vui lòng thử lại.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.role]);
 
   useEffect(() => {
     void loadAreas();
-  }, []);
+  }, [loadAreas]);
 
   useEffect(() => {
+    if (skipNextSearchRef.current) {
+      skipNextSearchRef.current = false;
+      return;
+    }
     const query = formData.address.trim();
     if (!showForm || query.length < 3) {
       setSuggestions([]);
@@ -120,7 +134,7 @@ const FarmingAreaPage: React.FC = () => {
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
           setSuggestions([]);
-          setLocationMessage('Khong tim duoc goi y dia chi luc nay.');
+          setLocationMessage('Không tìm được gợi ý địa chỉ lúc này.');
         }
       } finally {
         setSearching(false);
@@ -146,6 +160,15 @@ const FarmingAreaPage: React.FC = () => {
     [areas]
   );
 
+  const filteredAreas = useMemo(() => {
+    const keyword = search.trim().toLocaleLowerCase('vi');
+    if (!keyword) return areas;
+    return areas.filter((area) => {
+      const hay = `${area.name} ${area.address} ${area.description || ''} ${ownerName(area)}`.toLocaleLowerCase('vi');
+      return hay.includes(keyword);
+    });
+  }, [areas, search]);
+
   const resetForm = () => {
     setFormData(emptyForm());
     setShowForm(false);
@@ -160,17 +183,18 @@ const FarmingAreaPage: React.FC = () => {
     setFormData(emptyForm());
     setShowForm(true);
     setEditingId(null);
-    setLocationMessage('Nhap dia chi de lay goi y, hoac bam tren map de dat pin.');
+    setLocationMessage('Nhập địa chỉ để lấy gợi ý, hoặc bấm trên bản đồ để đặt ghim.');
   };
 
   const selectSuggestion = (suggestion: LocationSuggestion) => {
+    skipNextSearchRef.current = true;
     setFormData((prev) => ({
       ...prev,
       address: suggestion.displayName || suggestion.name,
       coordinates: suggestion.coordinates,
     }));
     setSuggestions([]);
-    setLocationMessage('Da cap nhat vi tri tu dia chi goi y.');
+    setLocationMessage('Đã cập nhật vị trí từ địa chỉ gợi ý.');
   };
 
   const handleCoordinateChange = async (coordinates: Coordinates) => {
@@ -178,7 +202,7 @@ const FarmingAreaPage: React.FC = () => {
       ...prev,
       coordinates,
     }));
-    setLocationMessage('Dang doi dia chi gan nhat tu ban do...');
+    setLocationMessage('Đang lấy địa chỉ gần nhất từ bản đồ...');
 
     reverseAbortRef.current?.abort();
     const controller = new AbortController();
@@ -187,18 +211,20 @@ const FarmingAreaPage: React.FC = () => {
     try {
       const result = await locationApi.reverseGeocode(coordinates, controller.signal);
       if (result) {
+        skipNextSearchRef.current = true;
         setFormData((prev) => ({
           ...prev,
           coordinates,
           address: result.displayName || prev.address,
         }));
-        setLocationMessage('Da cap nhat dia chi gan nhat tu ban do.');
+        setSuggestions([]);
+        setLocationMessage('Đã cập nhật địa chỉ gần nhất từ bản đồ.');
       } else {
-        setLocationMessage('Da cap nhat toa do. Ban co the bo sung dia chi neu can.');
+        setLocationMessage('Đã cập nhật tọa độ. Bạn có thể bổ sung địa chỉ nếu cần.');
       }
     } catch (err) {
       if (!(err instanceof DOMException && err.name === 'AbortError')) {
-        setLocationMessage('Da cap nhat toa do, nhung chua lay duoc dia chi.');
+        setLocationMessage('Đã cập nhật tọa độ nhưng chưa lấy được địa chỉ.');
       }
     }
   };
@@ -208,27 +234,28 @@ const FarmingAreaPage: React.FC = () => {
     setError('');
 
     if (!formData.name.trim()) {
-      setError('Vui long nhap ten vung trong.');
+      setError('Vui lòng nhập tên vùng trồng.');
       return;
     }
     if (!formData.address.trim()) {
-      setError('Vui long nhap dia chi hoac chon vi tri tren ban do.');
+      setError('Vui lòng nhập địa chỉ hoặc chọn vị trí trên bản đồ.');
       return;
     }
 
-    const payload: CreateFarmingAreaData = {
+    const payload: CreateFarmingAreaData & { status?: 'active' | 'inactive' } = {
       name: formData.name.trim(),
       address: formData.address.trim(),
-      description: formData.description.trim() || undefined,
+      description: editingId ? formData.description.trim() : (formData.description.trim() || undefined),
       area_size: formData.areaSize ? Number(formData.areaSize) : undefined,
       coordinates: formData.coordinates,
+      ...(editingId ? { status: formData.status } : {}),
     };
 
     if (
       payload.area_size !== undefined &&
       (!Number.isFinite(payload.area_size) || payload.area_size <= 0)
     ) {
-      setError('Dien tich phai lon hon 0.');
+      setError('Diện tích phải lớn hơn 0.');
       return;
     }
 
@@ -236,19 +263,22 @@ const FarmingAreaPage: React.FC = () => {
     try {
       if (editingId) {
         await farmingAreaApi.update(editingId, payload);
+        setSuccess(`Đã cập nhật vùng trồng “${payload.name}”.`);
       } else {
         await farmingAreaApi.create(payload);
+        setSuccess(`Đã tạo vùng trồng “${payload.name}”.`);
       }
       await loadAreas();
       resetForm();
     } catch (err: any) {
-      setError(err?.message || 'Khong luu duoc vung trong.');
+      setError(err?.message || 'Không lưu được vùng trồng.');
     } finally {
       setSubmitting(false);
     }
   };
 
   const editArea = (area: FarmingArea) => {
+    skipNextSearchRef.current = true;
     setEditingId(area._id);
     setShowForm(true);
     setFormData({
@@ -256,77 +286,86 @@ const FarmingAreaPage: React.FC = () => {
       address: area.address,
       areaSize: typeof area.area_size === 'number' ? String(area.area_size) : '',
       description: area.description || '',
+      status: area.status === 'inactive' ? 'inactive' : 'active',
       coordinates: area.coordinates,
     });
-    setLocationMessage('Ban co the sua dia chi, chon goi y hoac keo pin tren map.');
+    setLocationMessage('Bạn có thể sửa địa chỉ, chọn gợi ý hoặc kéo ghim trên bản đồ.');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const deleteArea = async (id: string) => {
-    if (!window.confirm('Ban co chac chan muon xoa vung trong nay khong?')) {
-      return;
-    }
+  const confirmDelete = async () => {
+    if (!confirmDeleteArea || deletingId) return;
+    const id = confirmDeleteArea._id;
+    const areaName = confirmDeleteArea.name;
+    setDeletingId(id);
     try {
+      setError('');
       await farmingAreaApi.delete(id);
+      setSuccess(`Đã xóa vùng trồng “${areaName}”.`);
+      setConfirmDeleteArea(null);
       await loadAreas();
     } catch (err: any) {
-      setError(err?.message || 'Khong xoa duoc vung trong.');
+      setError(err?.message || 'Không xóa được vùng trồng.');
+      setConfirmDeleteArea(null);
+    } finally {
+      setDeletingId(null);
     }
   };
 
-  return (
-    <div className="feature-page farming-page" style={{ display: 'grid', gap: spacing[6] }}>
-      <section
-        style={{
-          ...panelStyle,
-          padding: spacing[8],
-          background:
-            'radial-gradient(circle at top right, rgba(34,197,94,0.14), transparent 34%), linear-gradient(135deg, #FFFFFF 0%, #F2F8F3 100%)',
-        }}
-      >
-        <div className="feature-page-heading" style={{ display: 'flex', justifyContent: 'space-between', gap: spacing[6], flexWrap: 'wrap' }}>
-          <div style={{ flex: 1, minWidth: 280 }}>
-            <div style={{ display: 'inline-flex', background: colors.primary[50], color: colors.primary[700], borderRadius: borderRadius.full, padding: `${spacing[2]} ${spacing[3]}`, fontWeight: typography.weights.semibold, fontSize: typography.sizes.sm, marginBottom: spacing[4] }}>
-              Ban do thong minh cho vung trong
-            </div>
-            <h1 style={{ margin: 0, fontSize: typography.sizes['3xl'], fontWeight: typography.weights.bold, lineHeight: typography.lineHeights.tight }}>
-              Quan ly vung trong ro rang, khong can nho toa do
-            </h1>
-            <p style={{ margin: `${spacing[3]} 0 0`, color: colors.textSecondary, maxWidth: 720, lineHeight: 1.7 }}>
-              Them, sua, xoa vung trong; nhap dia chi de lay goi y, hoac bam tren ban do va keo pin den dung vi tri.
-            </p>
-          </div>
-          <div style={{ minWidth: 220, display: 'grid', gap: spacing[3] }}>
-            <button type="button" onClick={openCreateForm} style={{ border: 'none', borderRadius: borderRadius.xl, padding: `${spacing[4]} ${spacing[5]}`, background: colors.primary[600], color: colors.surface, fontWeight: typography.weights.semibold, cursor: 'pointer', boxShadow: shadows.md }}>
-              Tao vung trong moi
-            </button>
-            <div style={{ ...panelStyle, padding: spacing[4], background: 'rgba(255,255,255,0.82)' }}>
-              <div style={{ fontSize: typography.sizes.xs, color: colors.textSecondary, marginBottom: spacing[2] }}>
-                Tong dien tich da cap nhat
-              </div>
-              <div style={{ fontSize: typography.sizes['2xl'], fontWeight: typography.weights.bold }}>
-                {stats.totalArea.toFixed(1)} ha
-              </div>
-            </div>
-          </div>
-        </div>
+  if (loadError) return (
+    <div className="feature-page farming-page" role="alert" style={{ padding: spacing[6], textAlign: 'center' }}>
+      <p>{loadError}</p>
+      <button type="button" onClick={() => void loadAreas()} style={{ minHeight: 44, padding: `0 ${spacing[5]}`, border: 0, borderRadius: borderRadius.lg, background: colors.primary[700], color: colors.surface, cursor: 'pointer' }}>Thử lại</button>
+    </div>
+  );
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: spacing[4], marginTop: spacing[6] }}>
-          {[
-            { label: 'Tong vung', value: `${stats.total}`, tone: colors.primary[50], text: colors.primary[700] },
-            { label: 'Da gan map', value: `${stats.mapped}`, tone: '#ECFDF3', text: '#166534' },
-            { label: 'Dang hoat dong', value: `${stats.active}`, tone: '#EFF6FF', text: '#1D4ED8' },
-          ].map((item) => (
-            <div key={item.label} style={{ padding: spacing[4], borderRadius: borderRadius.xl, background: item.tone, border: `1px solid ${colors.neutral[200]}` }}>
-              <div style={{ fontSize: typography.sizes.xs, color: colors.textSecondary, marginBottom: spacing[2] }}>{item.label}</div>
-              <div style={{ fontSize: typography.sizes['2xl'], fontWeight: typography.weights.bold, color: item.text }}>{item.value}</div>
-            </div>
-          ))}
+  return (
+    <div className="feature-page farming-page" style={{ display: 'grid', gap: spacing[5] }}>
+      <header className="feature-page-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: spacing[4], flexWrap: 'wrap', marginBottom: 0 }}>
+        <div>
+          <span className="cert-eyebrow">BẢN ĐỒ VÙNG TRỒNG</span>
+          <h1 style={{ margin: '4px 0 0', fontSize: typography.sizes['2xl'], fontWeight: typography.weights.bold }}>
+            Quản lý vùng trồng
+          </h1>
+          <p style={{ margin: `${spacing[2]} 0 0`, color: colors.textSecondary, fontSize: typography.sizes.sm }}>
+            Cập nhật địa chỉ, diện tích và tọa độ bản đồ để liên kết với hồ sơ truy xuất và chứng nhận.
+          </p>
         </div>
+        <button
+          type="button"
+          onClick={openCreateForm}
+          style={{
+            border: 'none',
+            borderRadius: borderRadius.lg,
+            padding: `${spacing[3]} ${spacing[5]}`,
+            background: colors.primary[700],
+            color: colors.surface,
+            fontWeight: typography.weights.semibold,
+            cursor: 'pointer',
+            minHeight: 42,
+          }}
+        >
+          + Tạo vùng trồng mới
+        </button>
+      </header>
+
+      <section className="cert-stats" style={{ marginBottom: 0 }} aria-label="Thống kê vùng trồng">
+        <article><span>Tổng số vùng</span><strong>{stats.total}</strong></article>
+        <article className="is-good"><span>Đã gắn bản đồ</span><strong>{stats.mapped}</strong></article>
+        <article><span>Đang hoạt động</span><strong>{stats.active}</strong></article>
+        <article><span>Tổng diện tích</span><strong>{stats.totalArea.toFixed(1)} ha</strong></article>
       </section>
 
       {error && (
-        <div style={{ ...panelStyle, padding: spacing[4], background: '#FEF2F2', color: '#B91C1C' }}>
-          {error}
+        <div role="alert" className="cert-notice is-error" style={{ marginBottom: 0 }}>
+          <span>{error}</span>
+          <button type="button" aria-label="Đóng thông báo lỗi" onClick={() => setError('')}>×</button>
+        </div>
+      )}
+      {success && (
+        <div role="status" className="cert-notice is-success" style={{ marginBottom: 0 }}>
+          <span>{success}</span>
+          <button type="button" aria-label="Đóng thông báo" onClick={() => setSuccess('')}>×</button>
         </div>
       )}
 
@@ -335,14 +374,14 @@ const FarmingAreaPage: React.FC = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', gap: spacing[4], flexWrap: 'wrap', alignItems: 'flex-start' }}>
             <div>
               <h2 style={{ margin: 0, fontSize: typography.sizes.xl, fontWeight: typography.weights.bold }}>
-                {editingId ? 'Cap nhat vung trong' : 'Tao vung trong moi'}
+                {editingId ? 'Cập nhật vùng trồng' : 'Tạo vùng trồng mới'}
               </h2>
               <p style={{ margin: `${spacing[2]} 0 0`, color: colors.textSecondary, fontSize: typography.sizes.sm }}>
-                Nhap dia chi de lay goi y, hoac chon vi tri truc tiep tren map.
+                Nhập địa chỉ để lấy gợi ý, hoặc chọn vị trí trực tiếp trên bản đồ.
               </p>
             </div>
             <button type="button" onClick={resetForm} style={{ border: `1px solid ${colors.neutral[300]}`, borderRadius: borderRadius.xl, padding: `${spacing[3]} ${spacing[4]}`, background: colors.surface, color: colors.textSecondary, fontWeight: typography.weights.semibold, cursor: 'pointer' }}>
-              Dong form
+              Đóng biểu mẫu
             </button>
           </div>
 
@@ -350,17 +389,17 @@ const FarmingAreaPage: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: spacing[6] }}>
               <div style={{ display: 'grid', gap: spacing[4] }}>
                 <label style={{ display: 'grid', gap: spacing[2] }}>
-                  <span style={{ fontWeight: typography.weights.semibold }}>Ten vung trong *</span>
-                  <input value={formData.name} onChange={(event) => setFormData((prev) => ({ ...prev, name: event.target.value }))} placeholder="Vi du: Khu trong rau huu co Da Lat" style={inputStyle} />
+                  <span style={{ fontWeight: typography.weights.semibold }}>Tên vùng trồng *</span>
+                  <input value={formData.name} onChange={(event) => setFormData((prev) => ({ ...prev, name: event.target.value }))} placeholder="Ví dụ: Khu trồng rau hữu cơ Đà Lạt" style={inputStyle} />
                 </label>
 
                 <label style={{ display: 'grid', gap: spacing[2] }}>
-                  <span style={{ fontWeight: typography.weights.semibold }}>Dia chi</span>
+                  <span style={{ fontWeight: typography.weights.semibold }}>Địa chỉ *</span>
                   <div style={{ position: 'relative' }}>
-                    <input value={formData.address} onChange={(event) => setFormData((prev) => ({ ...prev, address: event.target.value }))} placeholder="Nhap xa, huyen, tinh hoac dia diem cu the" style={inputStyle} />
+                    <input value={formData.address} onChange={(event) => setFormData((prev) => ({ ...prev, address: event.target.value }))} placeholder="Nhập xã, huyện, tỉnh hoặc địa điểm cụ thể" style={inputStyle} />
                     {(searching || suggestions.length > 0) && (
                       <div style={{ position: 'absolute', top: 'calc(100% + 8px)', left: 0, right: 0, zIndex: 10, ...panelStyle, overflow: 'hidden' }}>
-                        {searching && <div style={{ padding: spacing[3], color: colors.textSecondary, fontSize: typography.sizes.sm }}>Dang tim dia chi phu hop...</div>}
+                        {searching && <div style={{ padding: spacing[3], color: colors.textSecondary, fontSize: typography.sizes.sm }}>Đang tìm địa chỉ phù hợp...</div>}
                         {!searching && suggestions.map((suggestion) => (
                           <button key={suggestion.id} type="button" onClick={() => selectSuggestion(suggestion)} style={{ width: '100%', textAlign: 'left', border: 'none', borderTop: `1px solid ${colors.neutral[200]}`, background: colors.surface, padding: spacing[3], cursor: 'pointer' }}>
                             <div style={{ fontWeight: typography.weights.semibold, marginBottom: spacing[1] }}>{suggestion.name}</div>
@@ -373,13 +412,23 @@ const FarmingAreaPage: React.FC = () => {
                 </label>
 
                 <label style={{ display: 'grid', gap: spacing[2] }}>
-                  <span style={{ fontWeight: typography.weights.semibold }}>Dien tich (ha)</span>
-                  <input type="number" min="0" step="0.1" value={formData.areaSize} onChange={(event) => setFormData((prev) => ({ ...prev, areaSize: event.target.value }))} placeholder="Vi du: 2.5" style={inputStyle} />
+                  <span style={{ fontWeight: typography.weights.semibold }}>Diện tích (ha)</span>
+                  <input type="number" min="0" step="0.1" value={formData.areaSize} onChange={(event) => setFormData((prev) => ({ ...prev, areaSize: event.target.value }))} placeholder="Ví dụ: 2.5" style={inputStyle} />
                 </label>
 
+                {editingId && (
+                  <label style={{ display: 'grid', gap: spacing[2] }}>
+                    <span style={{ fontWeight: typography.weights.semibold }}>Trạng thái hoạt động</span>
+                    <select value={formData.status} onChange={(event) => setFormData((prev) => ({ ...prev, status: event.target.value as 'active' | 'inactive' }))} style={inputStyle}>
+                      <option value="active">Đang hoạt động</option>
+                      <option value="inactive">Tạm dừng</option>
+                    </select>
+                  </label>
+                )}
+
                 <label style={{ display: 'grid', gap: spacing[2] }}>
-                  <span style={{ fontWeight: typography.weights.semibold }}>Mo ta ngan</span>
-                  <textarea value={formData.description} onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))} rows={5} placeholder="Mo ta cay trong, quy mo, thong tin nhan biet..." style={{ ...inputStyle, resize: 'vertical', minHeight: 132 }} />
+                  <span style={{ fontWeight: typography.weights.semibold }}>Mô tả ngắn</span>
+                  <textarea value={formData.description} onChange={(event) => setFormData((prev) => ({ ...prev, description: event.target.value }))} rows={5} placeholder="Mô tả cây trồng, quy mô, thông tin nhận biết..." style={{ ...inputStyle, resize: 'vertical', minHeight: 132 }} />
                 </label>
 
                 <div style={{ display: 'flex', gap: spacing[2], flexWrap: 'wrap' }}>
@@ -396,18 +445,18 @@ const FarmingAreaPage: React.FC = () => {
                 </div>
 
                 <div style={{ ...panelStyle, padding: spacing[4], background: colors.neutral[50] }}>
-                  <div style={{ fontWeight: typography.weights.semibold, marginBottom: spacing[2] }}>Trang thai vi tri</div>
+                  <div style={{ fontWeight: typography.weights.semibold, marginBottom: spacing[2] }}>Trạng thái vị trí</div>
                   <div style={{ color: colors.textSecondary, fontSize: typography.sizes.sm, lineHeight: 1.7 }}>
-                    {locationMessage || 'Nhap dia chi de lay goi y, hoac keo pin tren map de chon dung vi tri.'}
+                    {locationMessage || 'Nhập địa chỉ để lấy gợi ý, hoặc kéo ghim trên bản đồ để chọn đúng vị trí.'}
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', gap: spacing[3], flexWrap: 'wrap' }}>
                   <button type="submit" disabled={submitting} style={{ border: 'none', borderRadius: borderRadius.xl, padding: `${spacing[4]} ${spacing[5]}`, background: submitting ? colors.neutral[400] : colors.primary[600], color: colors.surface, fontWeight: typography.weights.semibold, cursor: submitting ? 'not-allowed' : 'pointer' }}>
-                    {submitting ? 'Dang luu...' : editingId ? 'Cap nhat vung trong' : 'Luu vung trong'}
+                    {submitting ? 'Đang lưu...' : editingId ? 'Cập nhật vùng trồng' : 'Lưu vùng trồng'}
                   </button>
                   <button type="button" onClick={resetForm} style={{ border: `1px solid ${colors.neutral[300]}`, borderRadius: borderRadius.xl, padding: `${spacing[4]} ${spacing[5]}`, background: colors.surface, color: colors.textSecondary, fontWeight: typography.weights.semibold, cursor: 'pointer' }}>
-                    Huy
+                    Hủy
                   </button>
                 </div>
               </div>
@@ -416,13 +465,13 @@ const FarmingAreaPage: React.FC = () => {
                 <FarmingAreaMapPicker coordinates={formData.coordinates} address={formData.address} height={420} onCoordinatesChange={handleCoordinateChange} />
                 <div style={{ ...panelStyle, padding: spacing[4], background: 'linear-gradient(180deg, rgba(240,253,244,0.9) 0%, rgba(255,255,255,0.95) 100%)' }}>
                   <div style={{ fontSize: typography.sizes.xs, color: colors.textSecondary, marginBottom: spacing[2] }}>
-                    Ban ghi se duoc luu voi
+                    Bản ghi sẽ được lưu với
                   </div>
                   <div style={{ fontSize: typography.sizes.lg, fontWeight: typography.weights.bold, marginBottom: spacing[2] }}>
-                    {formData.name.trim() || 'Ten vung trong se hien o day'}
+                    {formData.name.trim() || 'Tên vùng trồng sẽ hiện ở đây'}
                   </div>
                   <div style={{ color: colors.textSecondary, fontSize: typography.sizes.sm, lineHeight: 1.7 }}>
-                    {formData.address.trim() || 'Dia chi va vi tri chon tren map se giup trang chi tiet hien thi ro rang hon.'}
+                    {formData.address.trim() || 'Địa chỉ và vị trí chọn trên bản đồ giúp trang chi tiết hiển thị rõ ràng hơn.'}
                   </div>
                 </div>
               </div>
@@ -432,72 +481,128 @@ const FarmingAreaPage: React.FC = () => {
       )}
 
       <section style={{ display: 'grid', gap: spacing[4] }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: typography.sizes['2xl'], fontWeight: typography.weights.bold }}>
-            Danh sach vung trong
-          </h2>
-          <p style={{ margin: `${spacing[2]} 0 0`, color: colors.textSecondary, fontSize: typography.sizes.sm }}>
-            Xem nhanh vi tri, chu so huu va tinh trang cap nhat ban do.
-          </p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: spacing[4], flexWrap: 'wrap' }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: typography.sizes.xl, fontWeight: typography.weights.bold }}>
+              Danh sách vùng trồng ({filteredAreas.length})
+            </h2>
+            <p style={{ margin: `${spacing[1]} 0 0`, color: colors.textSecondary, fontSize: typography.sizes.sm }}>
+              Xem nhanh vị trí, chủ sở hữu và tình trạng cập nhật bản đồ.
+            </p>
+          </div>
+          <input
+            type="search"
+            aria-label="Tìm kiếm vùng trồng"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Tìm tên vùng, địa chỉ, chủ sở hữu..."
+            style={{
+              height: 40,
+              minWidth: 270,
+              padding: '0 12px',
+              border: '1px solid #d5e2da',
+              borderRadius: 10,
+              background: '#fff',
+              color: '#17352a',
+              fontSize: 13,
+            }}
+          />
         </div>
 
         {loading ? (
           <div style={{ ...panelStyle, padding: spacing[8], textAlign: 'center', color: colors.textSecondary }}>
-            Dang tai danh sach vung trong...
+            Đang tải danh sách vùng trồng...
           </div>
         ) : areas.length === 0 ? (
           <div style={{ ...panelStyle, padding: spacing[8], textAlign: 'center' }}>
             <div style={{ fontSize: typography.sizes['2xl'], fontWeight: typography.weights.bold, marginBottom: spacing[2] }}>
-              Chua co vung trong nao
+              Chưa có vùng trồng nào
             </div>
             <p style={{ margin: 0, color: colors.textSecondary, lineHeight: 1.7 }}>
-              Tao vung dau tien de hien thi ban do va lien ket voi lo nong san.
+              Tạo vùng đầu tiên để hiển thị bản đồ và liên kết với lô nông sản.
             </p>
             <button type="button" onClick={openCreateForm} style={{ marginTop: spacing[4], border: 'none', borderRadius: borderRadius.xl, padding: `${spacing[4]} ${spacing[5]}`, background: colors.primary[600], color: colors.surface, fontWeight: typography.weights.semibold, cursor: 'pointer' }}>
-              Tao vung trong
+              Tạo vùng trồng
             </button>
+          </div>
+        ) : filteredAreas.length === 0 ? (
+          <div style={{ ...panelStyle, padding: spacing[6], textAlign: 'center', color: colors.textSecondary }}>
+            Không tìm thấy vùng trồng nào khớp với từ khóa “{search}”.
           </div>
         ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: spacing[5] }}>
-            {areas.map((area) => (
+            {filteredAreas.map((area) => (
               <article key={area._id} style={{ ...panelStyle, padding: spacing[5], display: 'grid', gap: spacing[4] }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: spacing[3], flexWrap: 'wrap', alignItems: 'flex-start' }}>
                   <div>
-                    <div style={{ fontSize: typography.sizes.xs, color: colors.textSecondary, marginBottom: spacing[1] }}>Vung trong</div>
+                    <div style={{ fontSize: typography.sizes.xs, color: colors.textSecondary, marginBottom: spacing[1] }}>Vùng trồng</div>
                     <h3 style={{ margin: 0, fontSize: typography.sizes.xl, fontWeight: typography.weights.bold }}>{area.name}</h3>
                   </div>
                   <div style={{ display: 'flex', gap: spacing[2], flexWrap: 'wrap' }}>
                     <span style={{ borderRadius: borderRadius.full, padding: `${spacing[1]} ${spacing[3]}`, fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold, ...(area.status === 'active' ? { background: colors.primary[50], color: colors.primary[700] } : { background: '#FEF3C7', color: '#B45309' }) }}>
-                      {area.status === 'active' ? 'Dang hoat dong' : 'Tam dung'}
+                      {area.status === 'active' ? 'Đang hoạt động' : 'Tạm dừng'}
                     </span>
                     <button type="button" onClick={() => editArea(area)} style={{ border: `1px solid ${colors.neutral[300]}`, borderRadius: borderRadius.full, padding: `${spacing[1]} ${spacing[3]}`, background: colors.surface, color: colors.textSecondary, fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold, cursor: 'pointer' }}>
-                      Sua
+                      Sửa
                     </button>
-                    <button type="button" onClick={() => void deleteArea(area._id)} style={{ border: 'none', borderRadius: borderRadius.full, padding: `${spacing[1]} ${spacing[3]}`, background: '#FEF2F2', color: '#B91C1C', fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold, cursor: 'pointer' }}>
-                      Xoa
-                    </button>
+                    {isAdmin && (
+                      <button type="button" disabled={deletingId === area._id} onClick={() => setConfirmDeleteArea(area)} style={{ border: 'none', borderRadius: borderRadius.full, padding: `${spacing[1]} ${spacing[3]}`, background: '#FEF2F2', color: '#B91C1C', fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold, cursor: deletingId === area._id ? 'not-allowed' : 'pointer' }}>
+                        {deletingId === area._id ? 'Đang xóa...' : 'Xóa'}
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div style={{ color: colors.textSecondary, fontSize: typography.sizes.sm, lineHeight: 1.7 }}>{area.address}</div>
                 {area.description && <div style={{ padding: spacing[4], borderRadius: borderRadius.xl, background: colors.neutral[50], color: colors.textSecondary, fontSize: typography.sizes.sm, lineHeight: 1.7 }}>{area.description}</div>}
-                <FarmingAreaMap coordinates={area.coordinates} address={area.address} title="Ban do khu vuc" height={220} />
+                <FarmingAreaMap coordinates={area.coordinates} address={area.address} hideAddress title="Bản đồ khu vực" height={220} />
                 <div style={{ display: 'flex', gap: spacing[2], flexWrap: 'wrap' }}>
                   <span style={{ background: colors.neutral[100], color: colors.textSecondary, borderRadius: borderRadius.full, padding: `${spacing[2]} ${spacing[3]}`, fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold }}>
-                    Dien tich: {areaText(area.area_size)}
+                    Diện tích: {areaText(area.area_size)}
                   </span>
                   <span style={{ background: colors.primary[50], color: colors.primary[700], borderRadius: borderRadius.full, padding: `${spacing[2]} ${spacing[3]}`, fontSize: typography.sizes.xs, fontWeight: typography.weights.semibold }}>
-                    Chu so huu: {ownerName(area)}
+                    Chủ sở hữu: {ownerName(area)}
                   </span>
                 </div>
                 <div style={{ color: colors.textMuted, fontSize: typography.sizes.xs }}>
-                  Cap nhat lan cuoi: {new Date(area.updatedAt).toLocaleString('vi-VN')}
+                  Cập nhật lần cuối: {new Date(area.updatedAt).toLocaleString('vi-VN')}
                 </div>
               </article>
             ))}
           </div>
         )}
       </section>
+      {confirmDeleteArea && (
+        <div
+          role="presentation"
+          onMouseDown={(e) => e.target === e.currentTarget && !deletingId && setConfirmDeleteArea(null)}
+          style={{ position: 'fixed', inset: 0, zIndex: 1200, display: 'grid', placeItems: 'center', padding: 18, background: 'rgba(10, 26, 18, 0.56)', backdropFilter: 'blur(4px)' }}
+        >
+          <section
+            className="area-confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            style={{ width: 'min(440px, 100%)', padding: 22, borderRadius: 16, background: '#fff', border: '1px solid #d9e3dc', boxShadow: '0 24px 60px rgba(6,38,24,0.22)' }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 10 }}>
+              <div>
+                <span className="cert-eyebrow">XÁC NHẬN XÓA</span>
+                <h2 style={{ margin: '4px 0 0', fontSize: 19 }}>Xóa vùng trồng?</h2>
+              </div>
+              <button type="button" aria-label="Đóng" disabled={Boolean(deletingId)} onClick={() => setConfirmDeleteArea(null)} style={{ width: 32, height: 32, border: '1px solid #e2e8e4', borderRadius: 8, background: '#f8faf9', fontSize: 18, cursor: 'pointer' }}>×</button>
+            </div>
+            <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.6, color: '#475569' }}>
+              Bạn có chắc muốn xóa vùng trồng <strong>{confirmDeleteArea.name}</strong>? Nếu vùng đang gắn với lô nông sản, chứng nhận hoặc camera, hệ thống sẽ từ chối xóa để bảo toàn dữ liệu.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" disabled={Boolean(deletingId)} onClick={() => setConfirmDeleteArea(null)} style={{ minHeight: 38, padding: '0 14px', borderRadius: 10, border: '1px solid #d5e2da', background: '#fff', color: '#17352a', fontWeight: 700, cursor: 'pointer' }}>Hủy</button>
+              <button type="button" disabled={Boolean(deletingId)} onClick={() => void confirmDelete()} style={{ minHeight: 38, padding: '0 16px', borderRadius: 10, border: 0, background: '#b91c1c', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                {deletingId ? 'Đang xóa...' : 'Xác nhận xóa'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

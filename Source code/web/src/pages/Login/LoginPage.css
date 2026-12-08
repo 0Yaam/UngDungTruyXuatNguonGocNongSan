@@ -151,10 +151,10 @@
   margin: 1.45rem 0 1.25rem;
   color: #ffffff;
   font-family: var(--agri-font-display, "Be Vietnam Pro", "Segoe UI", sans-serif);
-  font-size: clamp(3.15rem, 5.5vw, 5.9rem);
+  font-size: clamp(3rem, 5.2vw, 5.4rem);
   font-weight: 760;
-  letter-spacing: -0.065em;
-  line-height: 0.98;
+  letter-spacing: -0.045em;
+  line-height: 1.12;
 }
 
 .login-story h1 em {
@@ -623,6 +623,10 @@
     color: var(--agri-primary-800, #0b523a);
   }
 
+.login-welcome {
+display: none;
+}
+
   .login-mobile-brand span {
     display: grid;
     place-items: center;
@@ -717,6 +721,96 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+.login-brand__leaf {
+  color: #76cd65;
+}
+
+.login-mobile-brand .login-brand__leaf {
+  color: #0f6845;
+}
+
+.login-name-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.login-name-row > label {
+  display: grid;
+  gap: 0.45rem;
+  color: var(--agri-neutral-800, #293a31);
+  font-size: 0.82rem;
+  font-weight: 750;
+}
+
+.login-switch {
+  margin: 1rem 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--agri-text-secondary, #5d6d64);
+}
+
+.login-switch button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--agri-primary-700, #0f6845);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.login-switch button:hover {
+  text-decoration: underline;
+}
+
+.login-trace-lookup {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem !important;
+  margin-bottom: 0.85rem;
+}
+
+.login-trace-lookup input {
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--agri-border-strong, #c5cec9);
+  border-radius: 0.75rem;
+  background: #f9fbfa;
+  color: var(--agri-text, #102019);
+  font-size: 0.82rem;
+}
+
+.login-trace-lookup input:focus {
+  outline: 0;
+  border-color: var(--agri-primary-500, #209d62);
+  background: #ffffff;
+  box-shadow: 0 0 0 3px rgba(32, 157, 98, 0.14);
+}
+
+.login-trace-lookup button {
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border: 1px solid var(--agri-primary-200, #b2e6c7);
+  border-radius: 0.75rem;
+  background: var(--agri-primary-50, #f0faf4);
+  color: var(--agri-primary-800, #0b523a);
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.login-trace-lookup button:hover {
+  background: var(--agri-primary-100, #dcf4e5);
+}
+
+@media (max-width: 420px) {
+  .login-name-row {
+    grid-template-columns: 1fr;
   }
 }
 

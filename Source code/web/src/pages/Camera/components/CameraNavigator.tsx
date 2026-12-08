@@ -73,10 +73,14 @@ const CameraNavigator: React.FC<CameraNavigatorProps> = ({
         >
           <span className={`camera-status camera-status--${camera.status}`} aria-hidden="true" />
           <span className="camera-nav-item__body">
-            <strong>{camera.name}</strong>
+            <span className="camera-nav-item__top">
+              <strong title={camera.name}>{camera.name}</strong>
+              <span className={`camera-nav-item__state camera-nav-item__state--${camera.status}`}>
+                {statusLabels[camera.status]}
+              </span>
+            </span>
             <small>{camera.farming_area?.name || camera.location || purposeLabels[camera.purpose]}</small>
           </span>
-          <span className={`camera-nav-item__state camera-nav-item__state--${camera.status}`}>{statusLabels[camera.status]}</span>
         </button>
       ))}
       {!cameras.length && <div className="camera-empty">Không tìm thấy camera phù hợp.</div>}

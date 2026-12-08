@@ -4,6 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { farmingAreaApi, FarmingArea } from '../../core/api/farmingArea.api';
 import { productApi } from '../../core/api/product.api';
 import { useAuth } from '../../core/hooks/useAuth';
+import useModalA11y from '../../components/ui/useModalA11y';
 import type { Product } from '../../core/types';
 import './DashboardPage.css';
 
@@ -22,6 +23,8 @@ type IconName =
   | 'history'
   | 'journal'
   | 'location'
+  | 'plant'
+  | 'animal'
   | 'plus'
   | 'qr'
   | 'refresh'
@@ -48,6 +51,8 @@ const Icon: React.FC<{ name: IconName; size?: number }> = ({ name, size = 20 }) 
     history: <><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></>,
     journal: <><path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/></>,
     location: <><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></>,
+    plant: <><path d="M12 21V11"/><path d="M12 13C7 13 4 9.5 4 5c4.5 0 8 2.5 8 8Z"/><path d="M12 11c0-4.5 3.5-7 8-7 0 4.5-3 7-8 7Z"/></>,
+    animal: <><path d="M5 10c0-2.5 2-4 5-4h4c3 0 5 1.5 5 4v5a2 2 0 0 1-2 2h-1v3h-2v-3H10v3H8v-3H7a2 2 0 0 1-2-2v-5Z"/><circle cx="9.5" cy="10.5" r="1"/><circle cx="14.5" cy="10.5" r="1"/></>,
     plus: <path d="M12 5v14M5 12h14"/>,
     qr: <><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v6h-4v-2M12 12h3"/></>,
     refresh: <><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 8a7 7 0 0 1 11.4-2L20 8M4 16l2.5 2A7 7 0 0 0 18 16"/></>,
@@ -92,6 +97,7 @@ interface ProductFormState {
   unit: string;
   description: string;
   status: ProductStatus;
+  statusReason: string;
   newImages: File[];
   existingImages: Array<{ path: string; filename: string }>;
 }
@@ -107,9 +113,48 @@ const emptyForm = (): ProductFormState => ({
   unit: 'kg',
   description: '',
   status: 'active',
+  statusReason: '',
   newImages: [],
   existingImages: [],
 });
+
+const getAllowedStatusOptions = (
+  currentStatus: ProductStatus,
+  userRole?: string
+): ProductStatus[] => {
+  const isPrivileged = userRole === 'admin' || userRole === 'manager';
+  const nextMap: Record<ProductStatus, ProductStatus[]> = isPrivileged
+    ? {
+        draft: ['draft', 'active', 'recalled'],
+        active: ['active', 'completed', 'recalled'],
+        completed: ['completed', 'active'],
+        recalled: ['recalled'],
+      }
+    : {
+        draft: ['draft', 'active', 'recalled'],
+        active: ['active', 'completed', 'recalled'],
+        completed: ['completed'],
+        recalled: ['recalled'],
+      };
+  return nextMap[currentStatus] || [currentStatus];
+};
+
+const toLocalDateKey = (value?: string) => {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const getCreatorId = (product: Product): string => {
+  if (!product.created_by) return '';
+  return typeof product.created_by === 'string'
+    ? product.created_by
+    : product.created_by._id || product.created_by.userId || '';
+};
 
 const statusMeta: Record<ProductStatus, { label: string; tone: string }> = {
   draft: { label: 'Bản nháp', tone: 'neutral' },
@@ -208,6 +253,7 @@ const ProductThumb: React.FC<{ product: Product }> = ({ product }) => {
 
 interface ProductActionsProps {
   product: Product;
+  canEdit: boolean;
   canArchive: boolean;
   onEdit: (product: Product) => void;
   onQr: (product: Product) => void;
@@ -216,54 +262,105 @@ interface ProductActionsProps {
 
 const ProductActions: React.FC<ProductActionsProps> = ({
   product,
-  canArchive,
-  onEdit,
-  onQr,
-  onArchive,
-}) => (
-  <div className="dash-row-actions">
-    <Link className="dash-icon-button" to={`/products/${product._id}`} title="Chi tiết lô" aria-label={`Xem chi tiết ${product.name}`}>
-      <Icon name="eye" size={17} />
-    </Link>
-    <button className="dash-icon-button" type="button" onClick={() => onQr(product)} title="Mã QR" aria-label={`Mở mã QR ${product.name}`}>
-      <Icon name="qr" size={17} />
-    </button>
-    <Link className="dash-icon-button" to={`/add-event?product=${product._id}`} title="Ghi nhật ký" aria-label={`Ghi nhật ký ${product.name}`}>
-      <Icon name="journal" size={17} />
-    </Link>
-    <Link className="dash-icon-button" to={`/cameras?product=${product._id}`} title="Giám sát vùng trồng" aria-label={`Mở camera liên quan đến ${product.name}`}>
-      <Icon name="camera" size={17} />
-    </Link>
-    <button className="dash-icon-button" type="button" onClick={() => onEdit(product)} title="Chỉnh sửa" aria-label={`Chỉnh sửa ${product.name}`}>
-      <Icon name="edit" size={17} />
-    </button>
-    {canArchive && (
-      <button className="dash-icon-button dash-icon-button--danger" type="button" onClick={() => onArchive(product)} title="Lưu trữ" aria-label={`Lưu trữ ${product.name}`}>
-        <Icon name="archive" size={17} />
-      </button>
-    )}
-  </div>
-);
-
-interface ProductListProps extends ProductActionsProps {
-  products: Product[];
-  startIndex: number;
-}
-
-const ProductList: React.FC<Omit<ProductListProps, 'product'>> = ({
-  products,
-  startIndex,
+  canEdit,
   canArchive,
   onEdit,
   onQr,
   onArchive,
 }) => {
+  const canAddEvent = product.status !== 'completed' && product.status !== 'recalled';
+  return (
+    <div className="dash-row-actions">
+      <Link className="dash-icon-button" to={`/products/${product._id}`} title="Chi tiết lô" aria-label={`Xem chi tiết ${product.name}`}>
+        <Icon name="eye" size={17} />
+      </Link>
+      <button className="dash-icon-button" type="button" onClick={() => onQr(product)} title="Mã QR" aria-label={`Mở mã QR ${product.name}`}>
+        <Icon name="qr" size={17} />
+      </button>
+      {canEdit && (canAddEvent ? (
+        <Link className="dash-icon-button" to={`/add-event?product=${product._id}`} title="Ghi nhật ký" aria-label={`Ghi nhật ký ${product.name}`}>
+          <Icon name="journal" size={17} />
+        </Link>
+      ) : (
+        <button
+          className="dash-icon-button"
+          type="button"
+          disabled
+          title={product.status === 'recalled' ? 'Lô đã thu hồi, không thể ghi thêm nhật ký' : 'Lô đã hoàn thành, không thể ghi thêm nhật ký'}
+          aria-label={`Không thể ghi nhật ký cho ${product.name}`}
+        >
+          <Icon name="journal" size={17} />
+        </button>
+      ))}
+      {canEdit && <Link className="dash-icon-button" to={`/cameras?product=${product._id}`} title="Giám sát vùng trồng" aria-label={`Mở camera liên quan đến ${product.name}`}>
+        <Icon name="camera" size={17} />
+      </Link>}
+      {canEdit && <button className="dash-icon-button" type="button" onClick={() => onEdit(product)} title="Chỉnh sửa" aria-label={`Chỉnh sửa ${product.name}`}>
+        <Icon name="edit" size={17} />
+      </button>}
+      {canArchive && (
+        <button className="dash-icon-button dash-icon-button--danger" type="button" onClick={() => onArchive(product)} title="Lưu trữ" aria-label={`Lưu trữ ${product.name}`}>
+          <Icon name="archive" size={17} />
+        </button>
+      )}
+    </div>
+  );
+};
+
+interface ProductListProps {
+  products: Product[];
+  totalCount: number;
+  hasFilters: boolean;
+  canCreate: boolean;
+  startIndex: number;
+  canEditProduct: (product: Product) => boolean;
+  canArchive: boolean;
+  onEdit: (product: Product) => void;
+  onQr: (product: Product) => void;
+  onArchive: (product: Product) => void;
+  onResetFilters: () => void;
+  onOpenCreate: () => void;
+}
+
+const ProductList: React.FC<ProductListProps> = ({
+  products,
+  totalCount,
+  hasFilters,
+  canCreate,
+  startIndex,
+  canEditProduct,
+  canArchive,
+  onEdit,
+  onQr,
+  onArchive,
+  onResetFilters,
+  onOpenCreate,
+}) => {
   if (!products.length) {
+    if (totalCount === 0 && !hasFilters) {
+      return (
+        <div className="dash-empty">
+          <span><Icon name="cube" size={28} /></span>
+          <strong>Chưa có lô nông sản nào</strong>
+          <p>{canCreate ? 'Bắt đầu tạo lô đầu tiên để ghi nhật ký sản xuất và cấp mã QR truy xuất.' : 'Hiện chưa có lô nông sản nào được công bố trong hệ thống.'}</p>
+          {canCreate && (
+            <button className="dash-button dash-button--primary" type="button" onClick={onOpenCreate}>
+              <Icon name="plus" size={16} /> Tạo lô đầu tiên
+            </button>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="dash-empty">
         <span><Icon name="search" size={28} /></span>
         <strong>Không tìm thấy lô phù hợp</strong>
-        <p>Hãy thử đổi từ khóa hoặc bỏ bớt bộ lọc.</p>
+        <p>Hãy thử đổi từ khóa hoặc xóa bớt điều kiện lọc hiện tại.</p>
+        {hasFilters && (
+          <button className="dash-button dash-button--secondary" type="button" onClick={onResetFilters}>
+            <Icon name="refresh" size={15} /> Đặt lại bộ lọc
+          </button>
+        )}
       </div>
     );
   }
@@ -275,33 +372,38 @@ const ProductList: React.FC<Omit<ProductListProps, 'product'>> = ({
           <caption className="sr-only">Danh sách lô nông sản gần đây</caption>
           <thead>
             <tr>
-              <th scope="col">Sản phẩm</th>
-              <th scope="col">Mã lô</th>
+              <th scope="col">Sản phẩm & mã lô</th>
               <th scope="col">Vùng sản xuất</th>
               <th scope="col">Trạng thái</th>
               <th scope="col">Tồn kho</th>
               <th scope="col">Blockchain</th>
-              <th scope="col"><span className="sr-only">Thao tác</span></th>
+              <th scope="col" className="dash-th-actions">Thao tác</th>
             </tr>
           </thead>
           <tbody>
             {products.map((product) => {
               const inventory = getInventoryPercent(product);
               const area = getArea(product);
+              const code = product.batch_code || product._id.slice(-8).toUpperCase();
               return (
                 <tr key={product._id}>
                   <td>
                     <div className="dash-product-cell">
                       <ProductThumb product={product} />
                       <div>
-                        <Link to={`/products/${product._id}`}>{product.name}</Link>
-                        <span>{product.category || product.type}</span>
+                        <Link to={`/products/${product._id}`} title={product.name}>{product.name}</Link>
+                        <div className="dash-product-sub">
+                          <code className="dash-code" title={code}>{code}</code>
+                          <span>· {product.category || (product.type === 'Plant' ? 'Cây trồng' : 'Vật nuôi')}</span>
+                        </div>
                       </div>
                     </div>
                   </td>
-                  <td><strong className="dash-code">{product.batch_code || product._id.slice(-8).toUpperCase()}</strong><small>{formatDate(product.createdAt)}</small></td>
-                  <td><span className="dash-area"><Icon name="location" size={15} />{area?.name || product.origin || 'Chưa gán vùng'}</span></td>
-                  <td><StatusBadge status={product.status} /></td>
+                  <td><span className="dash-area" title={area?.name || product.origin || 'Chưa gán vùng'}><Icon name="location" size={14} /><span>{area?.name || product.origin || 'Chưa gán vùng'}</span></span></td>
+                  <td>
+                    <StatusBadge status={product.status} />
+                    <small>{formatDate(product.createdAt)}</small>
+                  </td>
                   <td>
                     <div className="dash-inventory">
                       <span>{formatNumber(product.current_quantity)} {product.unit || 'kg'}</span>
@@ -310,13 +412,14 @@ const ProductList: React.FC<Omit<ProductListProps, 'product'>> = ({
                   </td>
                   <td>
                     <span className={`dash-chain-state ${product.onChainBatchId ? 'is-verified' : ''}`}>
-                      <Icon name={product.onChainBatchId ? 'check' : 'history'} size={16} />
-                      {product.onChainBatchId ? 'Đã xác thực' : 'Chờ đồng bộ'}
+                      <Icon name={product.onChainBatchId ? 'check' : 'history'} size={15} />
+                      {product.onChainBatchId ? 'Xác thực' : 'Chờ đồng bộ'}
                     </span>
                   </td>
                   <td>
                     <ProductActions
                       product={product}
+                      canEdit={canEditProduct(product)}
                       canArchive={canArchive}
                       onEdit={onEdit}
                       onQr={onQr}
@@ -349,7 +452,7 @@ const ProductList: React.FC<Omit<ProductListProps, 'product'>> = ({
                 <span><Icon name="cube" size={15} />{formatNumber(product.current_quantity)} {product.unit || 'kg'}</span>
                 <span className={product.onChainBatchId ? 'is-verified' : ''}><Icon name="chain" size={15} />{product.onChainBatchId ? 'Đã xác thực' : 'Chờ đồng bộ'}</span>
               </div>
-              <ProductActions product={product} canArchive={canArchive} onEdit={onEdit} onQr={onQr} onArchive={onArchive} />
+              <ProductActions product={product} canEdit={canEditProduct(product)} canArchive={canArchive} onEdit={onEdit} onQr={onQr} onArchive={onArchive} />
             </article>
           );
         })}
@@ -515,7 +618,14 @@ const BlockchainCard: React.FC<{ total: number; verified: number }> = ({ total, 
           <div><dt>Chờ đồng bộ</dt><dd>{Math.max(0, total - verified)}</dd></div>
         </dl>
       </div>
-      <p className={`dash-network ${total === verified && total > 0 ? 'is-good' : ''}`}><i />{total === verified && total > 0 ? 'Tất cả lô đã được xác thực' : 'Còn dữ liệu cần được đồng bộ'}</p>
+      <p className={`dash-network ${total === 0 ? 'is-neutral' : total === verified ? 'is-good' : 'is-pending'}`}>
+        <i />
+        {total === 0
+          ? 'Chưa có lô để xác thực trên chuỗi'
+          : total === verified
+            ? 'Tất cả lô đã được xác thực'
+            : `Còn ${total - verified} lô chờ đồng bộ lên chuỗi`}
+      </p>
     </section>
   );
 };
@@ -529,11 +639,7 @@ interface ModalShellProps {
 }
 
 const ModalShell: React.FC<ModalShellProps> = ({ title, description, size = 'large', onClose, children }) => {
-  useEffect(() => {
-    const handleKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
-    document.addEventListener('keydown', handleKey);
-    return () => document.removeEventListener('keydown', handleKey);
-  }, [onClose]);
+  useModalA11y(true, onClose, '.dash-modal');
 
   return (
     <div className="dash-modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -550,6 +656,7 @@ const ModalShell: React.FC<ModalShellProps> = ({ title, description, size = 'lar
 
 interface ProductFormModalProps {
   editing: Product | null;
+  userRole?: string;
   form: ProductFormState;
   setForm: React.Dispatch<React.SetStateAction<ProductFormState>>;
   areas: FarmingArea[];
@@ -560,16 +667,36 @@ interface ProductFormModalProps {
   onSubmit: (event: React.FormEvent) => void;
 }
 
-const ProductFormModal: React.FC<ProductFormModalProps> = ({ editing, form, setForm, areas, categories, submitting, error, onClose, onSubmit }) => {
+const ProductFormModal: React.FC<ProductFormModalProps> = ({ editing, userRole, form, setForm, areas, categories, submitting, error, onClose, onSubmit }) => {
   const update = <K extends keyof ProductFormState>(key: K, value: ProductFormState[K]) => setForm((current) => ({ ...current, [key]: value }));
+  const [fileWarning, setFileWarning] = useState('');
   const handleFiles = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = Array.from(event.target.files || []).filter((file) => file.type.startsWith('image/')).slice(0, Math.max(0, 5 - form.existingImages.length));
-    update('newImages', selected);
+    const incoming = Array.from(event.target.files || []);
+    const remaining = Math.max(0, 5 - form.existingImages.length - form.newImages.length);
+    const messages: string[] = [];
+    const valid: File[] = [];
+    for (const file of incoming) {
+      if (!file.type.startsWith('image/')) {
+        messages.push(`${file.name}: chỉ chấp nhận tệp ảnh.`);
+      } else if (file.size > 5 * 1024 * 1024) {
+        messages.push(`${file.name}: vượt quá 5 MB.`);
+      } else {
+        valid.push(file);
+      }
+    }
+    if (valid.length > remaining) {
+      messages.push('Mỗi lô chỉ lưu tối đa 5 ảnh.');
+    }
+    setFileWarning(messages.join(' '));
+    update('newImages', [...form.newImages, ...valid.slice(0, remaining)]);
+    event.target.value = '';
   };
   const handleArea = (id: string) => {
     const area = areas.find((item) => item._id === id);
     setForm((current) => ({ ...current, farmingAreaId: id, origin: area?.address || current.origin }));
   };
+  const statusOptions = editing ? getAllowedStatusOptions(editing.status, userRole) : ['active' as ProductStatus];
+  const isStatusChanged = Boolean(editing && form.status !== editing.status);
 
   return (
     <ModalShell title={editing ? 'Chỉnh sửa lô nông sản' : 'Tạo lô nông sản mới'} description="Thông tin rõ ràng giúp hồ sơ truy xuất đáng tin cậy hơn." onClose={onClose}>
@@ -577,20 +704,45 @@ const ProductFormModal: React.FC<ProductFormModalProps> = ({ editing, form, setF
         {error && <div className="dash-form-message dash-form-message--error" role="alert">{error}</div>}
         <fieldset className="dash-type-picker">
           <legend>Mô hình sản xuất</legend>
-          <label className={form.type === 'Plant' ? 'is-selected' : ''}><input type="radio" checked={form.type === 'Plant'} onChange={() => update('type', 'Plant')} /><span>🌱</span><div><strong>Trồng trọt</strong><small>Rau, củ, quả, ngũ cốc...</small></div></label>
-          <label className={form.type === 'Animal' ? 'is-selected' : ''}><input type="radio" checked={form.type === 'Animal'} onChange={() => update('type', 'Animal')} /><span>🐄</span><div><strong>Chăn nuôi</strong><small>Gia súc, gia cầm, thủy sản...</small></div></label>
+          <label className={form.type === 'Plant' ? 'is-selected' : ''}>
+            <input type="radio" name="productType" checked={form.type === 'Plant'} onChange={() => update('type', 'Plant')} />
+            <span className="dash-type-picker__icon"><Icon name="plant" size={20} /></span>
+            <div><strong>Trồng trọt</strong><small>Rau, củ, quả, ngũ cốc...</small></div>
+          </label>
+          <label className={form.type === 'Animal' ? 'is-selected' : ''}>
+            <input type="radio" name="productType" checked={form.type === 'Animal'} onChange={() => update('type', 'Animal')} />
+            <span className="dash-type-picker__icon"><Icon name="animal" size={20} /></span>
+            <div><strong>Chăn nuôi</strong><small>Gia súc, gia cầm, thủy sản...</small></div>
+          </label>
         </fieldset>
         <div className="dash-form-grid">
-          <label className="dash-field dash-field--wide"><span>Tên lô <b>*</b></span><input autoFocus required value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Ví dụ: Xoài cát lứa tháng 6" /></label>
+          <label className="dash-field dash-field--wide"><span>Tên lô <b>*</b></span><input required value={form.name} onChange={(event) => update('name', event.target.value)} placeholder="Ví dụ: Xoài cát lứa tháng 6" /></label>
           <label className="dash-field"><span>Nhóm sản phẩm <b>*</b></span><input required list="dash-category-options" value={form.category} onChange={(event) => update('category', event.target.value)} placeholder="Chọn hoặc nhập nhóm" /><datalist id="dash-category-options">{categories.map((category) => <option value={category} key={category} />)}</datalist></label>
-          <label className="dash-field"><span>Trạng thái</span><select value={form.status} disabled={!editing} onChange={(event) => update('status', event.target.value as ProductStatus)}>{Object.entries(statusMeta).map(([value, meta]) => <option value={value} key={value}>{meta.label}</option>)}</select></label>
+          {editing ? (
+            <label className="dash-field"><span>Trạng thái</span><select value={form.status} disabled={statusOptions.length <= 1} onChange={(event) => update('status', event.target.value as ProductStatus)}>{statusOptions.map((value) => <option value={value} key={value}>{statusMeta[value].label}</option>)}</select></label>
+          ) : (
+            <label className="dash-field"><span>Thời gian canh tác</span><input type="text" value={form.cultivationTime} onChange={(event) => update('cultivationTime', event.target.value)} placeholder="VD: 2026-02-15 đến 2026-06-10" /></label>
+          )}
+          {isStatusChanged && (
+            <label className="dash-field dash-field--wide"><span>Lý do chuyển trạng thái <b>*</b></span><input required minLength={form.status === 'recalled' ? 10 : 3} value={form.statusReason} onChange={(event) => update('statusReason', event.target.value)} placeholder={form.status === 'recalled' ? 'Nhập rõ nguyên nhân thu hồi (tối thiểu 10 ký tự)...' : 'Nhập lý do chuyển trạng thái lô...'} /></label>
+          )}
           <label className="dash-field"><span>Vùng sản xuất <b>*</b></span><select required value={form.farmingAreaId} onChange={(event) => handleArea(event.target.value)}><option value="">Chọn vùng sản xuất</option>{areas.map((area) => <option value={area._id} key={area._id}>{area.name}</option>)}</select></label>
-          <label className="dash-field"><span>Địa chỉ / xuất xứ <b>*</b></span><input required value={form.origin} onChange={(event) => update('origin', event.target.value)} placeholder="Địa điểm sản xuất" /></label>
-          <label className="dash-field"><span>Ngày bắt đầu</span><input type="date" value={form.cultivationTime.slice(0, 10)} onChange={(event) => update('cultivationTime', event.target.value)} /></label>
-          <div className="dash-field"><span>Số lượng ban đầu</span><div className="dash-quantity-field"><input type="number" min="0" step="any" disabled={Boolean(editing)} value={form.initialQuantity} onChange={(event) => update('initialQuantity', event.target.value)} placeholder="0" /><input aria-label="Đơn vị" disabled={Boolean(editing)} value={form.unit} onChange={(event) => update('unit', event.target.value)} /></div>{editing && <small>Số lượng được điều chỉnh trong nghiệp vụ tồn kho.</small>}</div>
-          <label className="dash-field dash-field--wide"><span>Mô tả</span><textarea rows={4} value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="Ghi chú giống, quy trình hoặc thông tin cần lưu ý..." /></label>
-          <div className="dash-field dash-field--wide"><span>Hình ảnh (tối đa 5)</span><label className="dash-upload"><input type="file" accept="image/*" multiple onChange={handleFiles} /><Icon name="upload" /><strong>Chọn ảnh từ thiết bị</strong><small>PNG, JPG, WEBP; nên dùng ảnh ngang rõ nét.</small></label>
-            {(form.existingImages.length > 0 || form.newImages.length > 0) && <div className="dash-file-list">{form.existingImages.map((image, index) => <span key={`${image.path}-${index}`}>{image.filename}<button type="button" onClick={() => update('existingImages', form.existingImages.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Bỏ ${image.filename}`}><Icon name="close" size={13} /></button></span>)}{form.newImages.map((file) => <span key={`${file.name}-${file.lastModified}`}>{file.name}</span>)}</div>}
+          <label className="dash-field"><span>Địa chỉ / xuất xứ</span><input readOnly value={form.origin} placeholder="Tự động cập nhật theo vùng sản xuất" /></label>
+          {editing && (
+            <label className="dash-field"><span>Thời gian canh tác</span><input type="text" value={form.cultivationTime} onChange={(event) => update('cultivationTime', event.target.value)} placeholder="VD: 2026-02-15 đến 2026-06-10" /></label>
+          )}
+          <div className={`dash-field ${editing ? '' : 'dash-field--wide'}`}><span>Số lượng ban đầu</span><div className="dash-quantity-field"><input type="number" min="0" step="any" disabled={Boolean(editing)} value={form.initialQuantity} onChange={(event) => update('initialQuantity', event.target.value)} placeholder="0" /><input aria-label="Đơn vị" disabled={Boolean(editing)} value={form.unit} onChange={(event) => update('unit', event.target.value)} /></div>{editing && <small>Số lượng được điều chỉnh trong nghiệp vụ tồn kho.</small>}</div>
+          <label className="dash-field dash-field--wide"><span>Mô tả <b>*</b></span><textarea required rows={4} value={form.description} onChange={(event) => update('description', event.target.value)} placeholder="Ghi chú giống, quy trình hoặc thông tin cần lưu ý..." /></label>
+          <div className="dash-field dash-field--wide">
+            <span>Hình ảnh (tối đa 5)</span>
+            <label className="dash-upload">
+              <input type="file" accept="image/*" multiple onChange={handleFiles} />
+              <span className="dash-upload__icon"><Icon name="upload" size={20} /></span>
+              <strong>Chọn ảnh từ thiết bị</strong>
+              <small>PNG, JPG, WEBP · Tối đa 5 ảnh, mỗi ảnh nhỏ hơn 5 MB</small>
+            </label>
+            {fileWarning && <small style={{ color: '#b91c1c', fontWeight: 600 }}>{fileWarning}</small>}
+            {(form.existingImages.length > 0 || form.newImages.length > 0) && <div className="dash-file-list">{form.existingImages.map((image, index) => <span key={`${image.path}-${index}`}>{image.filename}<button type="button" onClick={() => update('existingImages', form.existingImages.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Bỏ ${image.filename}`}><Icon name="close" size={13} /></button></span>)}{form.newImages.map((file, index) => <span key={`${file.name}-${file.lastModified}-${index}`}>{file.name}<button type="button" onClick={() => update('newImages', form.newImages.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Bỏ ${file.name}`}><Icon name="close" size={13} /></button></span>)}</div>}
           </div>
         </div>
         <div className="dash-modal__footer"><button className="dash-button dash-button--secondary" type="button" onClick={onClose}>Hủy</button><button className="dash-button dash-button--primary" type="submit" disabled={submitting}>{submitting ? <><span className="dash-spinner" /> Đang lưu...</> : editing ? 'Lưu thay đổi' : 'Tạo lô mới'}</button></div>
@@ -607,13 +759,21 @@ const DashboardPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState<Notice>(null);
+  const initialStatusParam = searchParams.get('status');
+  const initialChainParam = searchParams.get('chain');
   const [search, setSearch] = useState(searchParams.get('search') || '');
-  const [statusFilter, setStatusFilter] = useState<'all' | ProductStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProductStatus>(
+    initialStatusParam && ['draft', 'active', 'completed', 'recalled'].includes(initialStatusParam)
+      ? (initialStatusParam as ProductStatus)
+      : 'all'
+  );
   const [categoryFilter, setCategoryFilter] = useState('all');
-  const [chainFilter, setChainFilter] = useState<'all' | 'verified' | 'pending'>('all');
+  const [chainFilter, setChainFilter] = useState<'all' | 'verified' | 'pending'>(
+    initialChainParam === 'verified' || initialChainParam === 'pending' ? initialChainParam : 'all'
+  );
   const [dateFilter, setDateFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(5);
+  const [pageSize, setPageSize] = useState(10);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductFormState>(emptyForm);
   const [formOpen, setFormOpen] = useState(false);
@@ -626,7 +786,18 @@ const DashboardPage: React.FC = () => {
   const [qrProduct, setQrProduct] = useState<Product | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
+  const currentUserId = user?.userId || user?._id || '';
+  const canEdit = user?.role !== 'consumer';
+  const canEditProduct = useCallback(
+    (product: Product) => {
+      if (!user || user.role === 'consumer') return false;
+      if (user.role === 'admin' || user.role === 'manager') return true;
+      return getCreatorId(product) === currentUserId;
+    },
+    [currentUserId, user]
+  );
   const canManageTrash = user?.role === 'admin' || user?.role === 'manager';
   const canArchive = user?.role === 'admin';
 
@@ -634,21 +805,25 @@ const DashboardPage: React.FC = () => {
     setLoading(true);
     setLoadError('');
     try {
-      const productResponse = await productApi.getAll();
+      const productResponse =
+        user?.role === 'farmer' ? await productApi.getMine() : await productApi.getAll();
       setProducts(productResponse.data.products || []);
       try {
-        const areaResponse = await farmingAreaApi.getAll();
+        const areaResponse =
+          user?.role === 'farmer'
+            ? await farmingAreaApi.getMyAreas()
+            : await farmingAreaApi.getAll();
         setAreas(areaResponse.data.farmingAreas || []);
       } catch (error) {
         setAreas([]);
         setNotice({ type: 'info', message: 'Danh sách lô đã tải, nhưng chưa thể tải vùng sản xuất.' });
       }
     } catch (error) {
-      setLoadError(getErrorMessage(error, 'Không thể tải dữ liệu tổng quan.'));
+      setLoadError(getErrorMessage(error, 'Không thể tải danh sách lô nông sản.'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [user?.role]);
 
   useEffect(() => { void loadData(); }, [loadData]);
   useEffect(() => { setSearch(searchParams.get('search') || ''); }, [searchParams]);
@@ -669,7 +844,7 @@ const DashboardPage: React.FC = () => {
         && (statusFilter === 'all' || product.status === statusFilter)
         && (categoryFilter === 'all' || product.category === categoryFilter)
         && (chainFilter === 'all' || (chainFilter === 'verified' ? Boolean(product.onChainBatchId) : !product.onChainBatchId))
-        && (!dateFilter || product.createdAt.slice(0, 10) === dateFilter);
+        && (!dateFilter || toLocalDateKey(product.createdAt) === dateFilter);
     });
   }, [categoryFilter, chainFilter, dateFilter, search, sortedProducts, statusFilter]);
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / pageSize));
@@ -701,6 +876,7 @@ const DashboardPage: React.FC = () => {
       unit: product.unit || 'kg',
       description: product.description || '',
       status: product.status,
+      statusReason: '',
       newImages: [],
       existingImages: product.images || [],
     });
@@ -720,9 +896,20 @@ const DashboardPage: React.FC = () => {
   const saveProduct = async (event: React.FormEvent) => {
     event.preventDefault();
     setFormError('');
-    if (!form.name.trim() || !form.category.trim() || !form.farmingAreaId || !form.origin.trim()) {
-      setFormError('Vui lòng điền đủ tên lô, nhóm sản phẩm, vùng sản xuất và xuất xứ.');
+    if (!form.name.trim() || !form.category.trim() || !form.farmingAreaId || !form.description.trim()) {
+      setFormError('Vui lòng điền đủ tên lô, nhóm sản phẩm, vùng sản xuất và mô tả.');
       return;
+    }
+    if (editing && form.status !== editing.status) {
+      const reason = form.statusReason.trim();
+      if (!reason) {
+        setFormError('Vui lòng nhập lý do chuyển trạng thái lô.');
+        return;
+      }
+      if (form.status === 'recalled' && reason.length < 10) {
+        setFormError('Lý do thu hồi cần rõ ràng hơn (tối thiểu 10 ký tự).');
+        return;
+      }
     }
     if (form.newImages.some((file) => file.size > 5 * 1024 * 1024)) {
       setFormError('Mỗi hình ảnh cần nhỏ hơn 5 MB.');
@@ -732,19 +919,34 @@ const DashboardPage: React.FC = () => {
     try {
       const uploaded = await uploadImages(form.newImages);
       if (editing) {
+        const mergedImages = [...form.existingImages, ...uploaded].slice(0, 5);
         const response = await productApi.update(editing._id, {
           type: form.type,
           name: form.name.trim(),
           category: form.category.trim(),
           farming_area: form.farmingAreaId,
           origin: form.origin.trim(),
-          cultivation_time: form.cultivationTime || undefined,
+          cultivation_time: form.cultivationTime.trim(),
           description: form.description.trim(),
-          images: [...form.existingImages, ...uploaded].slice(0, 5),
-          status: form.status,
+          images: mergedImages,
         });
-        setProducts((current) => current.map((item) => item._id === response.data.product._id ? response.data.product : item));
-        setNotice({ type: 'success', message: `Đã cập nhật lô “${response.data.product.name}”.` });
+        let updatedProduct = response.data.product;
+        setProducts((current) => current.map((item) => item._id === updatedProduct._id ? updatedProduct : item));
+        setEditing(updatedProduct);
+        setForm((current) => ({ ...current, existingImages: mergedImages, newImages: [] }));
+        if (form.status !== editing.status) {
+          const statusRes = await productApi.updateStatus(editing._id, {
+            status: form.status,
+            reason: form.statusReason.trim(),
+          });
+          updatedProduct = {
+            ...updatedProduct,
+            ...statusRes.data.product,
+            farming_area: updatedProduct.farming_area || statusRes.data.product.farming_area,
+          };
+          setProducts((current) => current.map((item) => item._id === updatedProduct._id ? updatedProduct : item));
+        }
+        setNotice({ type: 'success', message: `Đã cập nhật lô “${updatedProduct.name}”.` });
       } else {
         const quantity = form.initialQuantity ? Number(form.initialQuantity) : 0;
         const response = await productApi.create({
@@ -786,6 +988,8 @@ const DashboardPage: React.FC = () => {
   };
 
   const restoreProduct = async (product: Product) => {
+    if (restoringId) return;
+    setRestoringId(product._id);
     try {
       const response = await productApi.restore(product._id);
       setTrashProducts((current) => current.filter((item) => item._id !== product._id));
@@ -793,6 +997,8 @@ const DashboardPage: React.FC = () => {
       setNotice({ type: 'success', message: `Đã khôi phục lô “${product.name}”.` });
     } catch (error) {
       setTrashError(getErrorMessage(error, 'Không thể khôi phục lô.'));
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -833,20 +1039,56 @@ const DashboardPage: React.FC = () => {
     return <div className="dash-state"><span className="dash-spinner dash-spinner--large" /><strong>Đang tải không gian quản lý...</strong><p>Dữ liệu lô và vùng sản xuất đang được đồng bộ.</p></div>;
   }
   if (loadError) {
-    return <div className="dash-state dash-state--error"><span><Icon name="warning" size={28} /></span><strong>Không thể tải Dashboard</strong><p>{loadError}</p><button className="dash-button dash-button--primary" type="button" onClick={() => void loadData()}><Icon name="refresh" size={17} /> Thử lại</button></div>;
+    return <div className="dash-state dash-state--error"><span><Icon name="warning" size={28} /></span><strong>Không thể tải danh sách lô</strong><p>{loadError}</p><button className="dash-button dash-button--primary" type="button" onClick={() => void loadData()}><Icon name="refresh" size={17} /> Thử lại</button></div>;
   }
 
   return (
     <div className="dash-page">
       {notice && <div className={`dash-toast dash-toast--${notice.type}`} role="status"><Icon name={notice.type === 'success' ? 'check' : notice.type === 'error' ? 'warning' : 'history'} size={19} /><span>{notice.message}</span><button type="button" onClick={() => setNotice(null)} aria-label="Đóng thông báo"><Icon name="close" size={15} /></button></div>}
-      {formOpen && <ProductFormModal editing={editing} form={form} setForm={setForm} areas={areas} categories={categories} submitting={submitting} error={formError} onClose={() => setFormOpen(false)} onSubmit={saveProduct} />}
-      {qrProduct && <ModalShell title={`Mã QR · ${qrProduct.name}`} description="Quét mã để mở hồ sơ truy xuất công khai." size="small" onClose={() => setQrProduct(null)}><div className="dash-qr-modal"><QRCodeSVG value={`${window.location.origin}/trace/${qrProduct._id}`} size={220} level="H" marginSize={2} /><strong>{qrProduct.batch_code || qrProduct._id}</strong><Link className="dash-button dash-button--primary" to={`/trace/${qrProduct._id}`}>Mở hồ sơ truy xuất <Icon name="arrow" size={17} /></Link></div></ModalShell>}
-      {trashOpen && <ModalShell title="Thùng rác lô nông sản" description="Khôi phục lô đã lưu trữ hoặc xóa vĩnh viễn khi không còn dữ liệu liên quan." onClose={() => setTrashOpen(false)}><div className="dash-trash-content">{trashError && <div className="dash-form-message dash-form-message--error">{trashError}</div>}{trashLoading ? <div className="dash-compact-empty"><span className="dash-spinner" /> Đang tải...</div> : !trashProducts.length ? <div className="dash-empty"><span><Icon name="trash" size={28} /></span><strong>Thùng rác đang trống</strong><p>Các lô đã lưu trữ sẽ xuất hiện tại đây.</p></div> : <div className="dash-trash-list">{trashProducts.map((product) => <article key={product._id}><ProductThumb product={product} /><div><strong>{product.name}</strong><span>{product.batch_code || product._id.slice(-8).toUpperCase()} · Xóa {formatDate(product.deletedAt)}</span></div><button className="dash-button dash-button--secondary" type="button" onClick={() => void restoreProduct(product)}><Icon name="restore" size={16} /> Khôi phục</button>{user?.role === 'admin' && <button className="dash-button dash-button--danger" type="button" onClick={() => setConfirmAction({ kind: 'permanent', product })}><Icon name="trash" size={16} /> Xóa hẳn</button>}</article>)}</div>}</div></ModalShell>}
+      {formOpen && <ProductFormModal editing={editing} userRole={user?.role} form={form} setForm={setForm} areas={areas} categories={categories} submitting={submitting} error={formError} onClose={() => { if (!submitting) setFormOpen(false); }} onSubmit={saveProduct} />}
+      {qrProduct && (
+        <ModalShell
+          title={`Mã QR · ${qrProduct.name}`}
+          description={qrProduct.status === 'draft' ? 'Lô đang ở trạng thái bản nháp nên chưa công khai truy xuất.' : 'Quét mã để mở hồ sơ truy xuất công khai.'}
+          size="small"
+          onClose={() => setQrProduct(null)}
+        >
+          <div className="dash-qr-modal">
+            {qrProduct.status === 'draft' ? (
+              <>
+                <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: '#92400e', background: '#fef3c7', border: '1px solid #fcd34d', borderRadius: 10, padding: '12px 14px' }}>
+                  Cổng truy xuất công khai chỉ mở cho lô đã kích hoạt (<strong>Đang theo dõi</strong> trở lên). Hãy vào chi tiết lô để chuyển trạng thái trước khi in hoặc chia sẻ mã QR.
+                </p>
+                <strong>{qrProduct.batch_code || qrProduct._id}</strong>
+                <div className="dash-qr-actions">
+                  <Link className="dash-button dash-button--primary" to={`/products/${qrProduct._id}`} onClick={() => setQrProduct(null)}>
+                    Mở chi tiết lô <Icon name="arrow" size={16} />
+                  </Link>
+                </div>
+              </>
+            ) : (
+              <>
+                <QRCodeSVG value={`${window.location.origin}/trace/${qrProduct.batch_code || qrProduct._id}`} size={220} level="H" marginSize={2} />
+                <strong>{qrProduct.batch_code || qrProduct._id}</strong>
+                <div className="dash-qr-actions">
+                  <button className="dash-button dash-button--secondary" type="button" onClick={() => { navigator.clipboard?.writeText(`${window.location.origin}/trace/${qrProduct.batch_code || qrProduct._id}`).then(() => setNotice({ type: 'success', message: 'Đã sao chép đường dẫn truy xuất công khai.' })).catch(() => {}); }}>
+                    Sao chép link
+                  </button>
+                  <Link className="dash-button dash-button--primary" to={`/trace/${qrProduct.batch_code || qrProduct._id}`}>
+                    Mở hồ sơ <Icon name="arrow" size={16} />
+                  </Link>
+                </div>
+              </>
+            )}
+          </div>
+        </ModalShell>
+      )}
+      {trashOpen && <ModalShell title="Thùng rác lô nông sản" description="Khôi phục lô đã lưu trữ hoặc xóa vĩnh viễn khi không còn dữ liệu liên quan." onClose={() => setTrashOpen(false)}><div className="dash-trash-content">{trashError && <div className="dash-form-message dash-form-message--error">{trashError}</div>}{trashLoading ? <div className="dash-compact-empty"><span className="dash-spinner" /> Đang tải...</div> : !trashProducts.length ? <div className="dash-empty"><span><Icon name="trash" size={28} /></span><strong>Thùng rác đang trống</strong><p>Các lô đã lưu trữ sẽ xuất hiện tại đây.</p></div> : <div className="dash-trash-list">{trashProducts.map((product) => <article key={product._id}><ProductThumb product={product} /><div><strong>{product.name}</strong><span>{product.batch_code || product._id.slice(-8).toUpperCase()} · Xóa {formatDate(product.deletedAt)}</span></div><button className="dash-button dash-button--secondary" type="button" disabled={restoringId === product._id} onClick={() => void restoreProduct(product)}><Icon name="restore" size={16} /> {restoringId === product._id ? 'Đang khôi phục...' : 'Khôi phục'}</button>{user?.role === 'admin' && <button className="dash-button dash-button--danger" type="button" onClick={() => setConfirmAction({ kind: 'permanent', product })}><Icon name="trash" size={16} /> Xóa hẳn</button>}</article>)}</div>}</div></ModalShell>}
       {confirmAction && <ModalShell title={confirmAction.kind === 'archive' ? 'Lưu trữ lô?' : 'Xóa vĩnh viễn lô?'} description={confirmAction.kind === 'archive' ? 'Lô sẽ được chuyển vào thùng rác và có thể khôi phục.' : 'Thao tác này không thể hoàn tác và chỉ thành công nếu lô không có dữ liệu liên quan.'} size="small" onClose={() => !confirmBusy && setConfirmAction(null)}><div className="dash-confirm"><span className={confirmAction.kind === 'archive' ? '' : 'is-danger'}><Icon name={confirmAction.kind === 'archive' ? 'archive' : 'warning'} size={28} /></span><strong>{confirmAction.product.name}</strong><p>{confirmAction.product.batch_code || confirmAction.product._id}</p><div className="dash-modal__footer"><button className="dash-button dash-button--secondary" type="button" disabled={confirmBusy} onClick={() => setConfirmAction(null)}>Hủy</button><button className={`dash-button ${confirmAction.kind === 'archive' ? 'dash-button--primary' : 'dash-button--danger'}`} type="button" disabled={confirmBusy} onClick={() => void runConfirmedAction()}>{confirmBusy ? 'Đang xử lý...' : confirmAction.kind === 'archive' ? 'Chuyển vào thùng rác' : 'Xóa vĩnh viễn'}</button></div></div></ModalShell>}
 
       <header className="dash-page-header">
-        <div><p className="dash-eyebrow">AgriTrace · Trung tâm vận hành</p><h1>Tổng quan truy xuất</h1><p>Theo dõi lô nông sản, tồn kho và tình trạng xác thực trong một màn hình.</p></div>
-        <div className="dash-page-header__actions">{canManageTrash && <button className="dash-button dash-button--secondary" type="button" onClick={() => void openTrash()}><Icon name="trash" size={17} /> Thùng rác</button>}<button className="dash-button dash-button--primary" type="button" onClick={openCreate}><Icon name="plus" size={18} /> Tạo lô mới</button></div>
+        <div><p className="dash-eyebrow">AgriTrace · Quản lý sản xuất</p><h1>Quản lý lô nông sản</h1><p>Theo dõi lô nông sản, tồn kho và tình trạng xác thực trong một màn hình.</p></div>
+            <div className="dash-page-header__actions">{canManageTrash && <button className="dash-button dash-button--secondary" type="button" onClick={() => void openTrash()}><Icon name="trash" size={17} /> Thùng rác</button>}{canEdit && <button className="dash-button dash-button--primary" type="button" onClick={openCreate}><Icon name="plus" size={18} /> Tạo lô mới</button>}</div>
       </header>
 
       <section className="dash-stats" aria-label="Số liệu tổng quan">
@@ -862,13 +1104,26 @@ const DashboardPage: React.FC = () => {
             <div className="dash-panel__header dash-products-card__header"><div><p className="dash-eyebrow">Danh sách vận hành</p><h2>Lô nông sản gần đây</h2></div><span>{filteredProducts.length} / {products.length} lô</span></div>
             <div className="dash-filters">
               <label className="dash-search"><span className="sr-only">Tìm kiếm lô</span><Icon name="search" size={19} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Tìm tên, mã lô, vùng sản xuất..." />{search && <button type="button" onClick={() => setSearch('')} aria-label="Xóa từ khóa"><Icon name="close" size={15} /></button>}</label>
-              <label><span className="sr-only">Lọc trạng thái</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | ProductStatus)}><option value="all">Tất cả trạng thái</option>{Object.entries(statusMeta).map(([value, meta]) => <option value={value} key={value}>{meta.label}</option>)}</select></label>
+              <label><span className="sr-only">Lọc trạng thái</span><select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as 'all' | ProductStatus)}><option value="all">Tất cả trạng thái</option>{Object.entries(statusMeta).filter(([value]) => !(user?.role === 'consumer' && value === 'draft')).map(([value, meta]) => <option value={value} key={value}>{meta.label}</option>)}</select></label>
               <label><span className="sr-only">Lọc nhóm sản phẩm</span><select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}><option value="all">Tất cả sản phẩm</option>{categories.map((category) => <option value={category} key={category}>{category}</option>)}</select></label>
               <label><span className="sr-only">Lọc blockchain</span><select value={chainFilter} onChange={(event) => setChainFilter(event.target.value as typeof chainFilter)}><option value="all">Mọi trạng thái chuỗi</option><option value="verified">Đã xác thực</option><option value="pending">Chờ đồng bộ</option></select></label>
               <label className="dash-date-filter"><span className="sr-only">Lọc ngày tạo</span><input type="date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} /></label>
               {hasFilters && <button className="dash-reset" type="button" onClick={resetFilters}><Icon name="refresh" size={15} /> Đặt lại</button>}
             </div>
-            <ProductList products={pagedProducts} startIndex={(page - 1) * pageSize} canArchive={canArchive} onEdit={openEdit} onQr={setQrProduct} onArchive={(product) => setConfirmAction({ kind: 'archive', product })} />
+            <ProductList
+              products={pagedProducts}
+              totalCount={products.length}
+              hasFilters={hasFilters}
+              canCreate={canEdit}
+              startIndex={(page - 1) * pageSize}
+              canEditProduct={canEditProduct}
+              canArchive={canArchive}
+              onEdit={openEdit}
+              onQr={setQrProduct}
+              onArchive={(product) => setConfirmAction({ kind: 'archive', product })}
+              onResetFilters={resetFilters}
+              onOpenCreate={openCreate}
+            />
             {filteredProducts.length > 0 && <div className="dash-pagination"><p>Hiển thị <strong>{(page - 1) * pageSize + 1}–{Math.min(page * pageSize, filteredProducts.length)}</strong> trong {filteredProducts.length} lô</p><div><button type="button" disabled={page === 1} onClick={() => setPage((current) => current - 1)} aria-label="Trang trước">‹</button>{Array.from({ length: totalPages }, (_, index) => index + 1).filter((item) => item === 1 || item === totalPages || Math.abs(item - page) <= 1).map((item, index, list) => <React.Fragment key={item}>{index > 0 && item - list[index - 1] > 1 && <span>…</span>}<button type="button" className={item === page ? 'is-active' : ''} onClick={() => setPage(item)} aria-current={item === page ? 'page' : undefined}>{item}</button></React.Fragment>)}</div><label><span className="sr-only">Số dòng mỗi trang</span><select value={pageSize} onChange={(event) => setPageSize(Number(event.target.value))}><option value={5}>5 / trang</option><option value={10}>10 / trang</option><option value={20}>20 / trang</option></select></label></div>}
           </section>
           <ActivityChart products={products} />

@@ -20,6 +20,10 @@ export const qualityInspectionApi = {
       '/quality-inspections',
       { params }
     ),
+  getMine: () =>
+    axiosClient.get<{ inspections: QualityInspection[]; count: number }>(
+      '/quality-inspections/my/inspections'
+    ),
   getByProduct: (productId: string) =>
     axiosClient.get<{ inspections: QualityInspection[]; count: number }>(
       `/quality-inspections/product/${productId}`

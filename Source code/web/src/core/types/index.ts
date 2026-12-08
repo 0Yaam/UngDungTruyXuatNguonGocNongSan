@@ -33,6 +33,7 @@ export interface Certification {
   expiry_date: string;
   status: 'valid' | 'expired' | 'revoked';
   scope?: string;
+  document_url?: string;
 }
 
 export interface LiveCamera {
@@ -86,7 +87,8 @@ export type EventType =
   | 'PEST_CONTROL'
   | 'HARVESTING'
   | 'PACKAGING'
-  | 'SHIPPING';
+  | 'SHIPPING'
+  | 'STATUS_UPDATE';
 
 export type TraceMedia =
   | string
@@ -284,6 +286,8 @@ export interface FullTrace {
 
 export interface VerifyResult {
   verified: boolean;
+  error?: boolean;
+  reason?: string;
   event: TraceEvent;
   dataHash: string;
   dataHashVersion?: 'v1' | 'v2';

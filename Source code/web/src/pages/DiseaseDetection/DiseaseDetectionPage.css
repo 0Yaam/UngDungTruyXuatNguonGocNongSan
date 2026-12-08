@@ -729,7 +729,7 @@
   flex-direction: column;
   padding: 18px;
   border: 1px solid #dfe8e2;
-  border: 1px solid #7b8c83;
+  border-top: 3px solid #7b8c83;
   border-radius: 13px;
   background: #fff;
 }

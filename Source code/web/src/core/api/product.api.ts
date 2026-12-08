@@ -24,7 +24,6 @@ export interface CreateProductData {
 
 export interface UpdateProductData
   extends Partial<Omit<CreateProductData, 'initial_quantity' | 'current_quantity' | 'unit'>> {
-  status?: Product['status'];
   live_cameras?: LiveCamera[];
 }
 
@@ -48,6 +47,12 @@ export const productApi = {
 
   update: (id: string, data: UpdateProductData) =>
     axiosClient.patch<{ product: Product }>(`/products/${id}`, data),
+
+  updateStatus: (
+    id: string,
+    data: { status: Product['status']; reason: string; note?: string }
+  ) =>
+    axiosClient.patch<{ product: Product; msg?: string }>(`/products/${id}/status`, data),
 
   getInventory: (id: string) =>
     axiosClient.get<{ product: Product; transactions: InventoryTransaction[] }>(

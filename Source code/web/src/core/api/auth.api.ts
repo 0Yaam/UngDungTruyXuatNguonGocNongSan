@@ -5,11 +5,16 @@ export const authApi = {
   login: (email: string, password: string) =>
     axiosClient.post<AuthResponse>('/auth/login', { email, password }),
 
-  register: (data: { name: string; email: string; password: string }) =>
+  register: (data: {
+    first_name: string;
+    last_name: string;
+    email: string;
+    password: string;
+  }) =>
     axiosClient.post<AuthResponse>('/auth/register', data),
 
   getProfile: () =>
-    axiosClient.get('/auth/profile'),
+    axiosClient.get<{ user: User }>('/auth/me'),
 
   updateProfile: (data: {
     first_name?: string;
